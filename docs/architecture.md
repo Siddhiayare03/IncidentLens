@@ -73,7 +73,8 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 
 - Each service has a **Deployment** (keeps 1 pod running and replaces it if it dies) and a **ClusterIP Service** (a stable internal address).
 - Pods have CPU and memory **requests and limits**, and run as non-root with a read-only filesystem and no Linux capabilities.
-- Files: `deploy/kind/kind-config.yaml` and `deploy/k8s/*.yaml`. See [kubernetes.md](kubernetes.md) for the step-by-step guide.
+- **Helm:** one shared chart (`deploy/helm/incidentlens-service`) is installed three times, as separate releases named `orders`, `payments` and `inventory`. Each release has its own small values file in `deploy/helm/values/`. Shared settings (probes, limits, security) live in one place, but each service can still be upgraded or rolled back on its own.
+- Files: `deploy/kind/kind-config.yaml` and `deploy/helm/`. See [kubernetes.md](kubernetes.md) and [helm.md](helm.md) for the step-by-step guides.
 
 ## Data design notes
 

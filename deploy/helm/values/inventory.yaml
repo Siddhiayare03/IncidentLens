@@ -1,0 +1,6 @@
+# Inventory Service: only the settings that differ from the chart defaults.
+# Install: helm upgrade --install inventory deploy/helm/incidentlens-service -f deploy/helm/values/inventory.yaml ...
+image:
+  repository: incidentlens-inventory
+  tag: "0.2.0"
+port: 8003

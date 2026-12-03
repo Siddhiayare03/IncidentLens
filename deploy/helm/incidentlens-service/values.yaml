@@ -1,0 +1,69 @@
+# Default values shared by every IncidentLens service.
+# Each service's file in deploy/helm/values/ overrides only what is different.
+
+# Number of pods. Keep at 1 while data is stored in memory (until Phase 4 adds a database).
+replicaCount: 1
+
+image:
+  # Required: set per service, e.g. incidentlens-orders
+  repository: ""
+  # Defaults to the chart's appVersion when empty.
+  tag: ""
+  # IfNotPresent: use the image already loaded into kind; never download it.
+  pullPolicy: IfNotPresent
+
+# Port the application listens on. The Service uses the same port.
+port: 8000
+
+# Environment variables passed to the container.
+env:
+  LOG_LEVEL: "INFO"
+
+# requests = guaranteed amount; limits = maximum allowed.
+# Above the memory limit the container is killed (OOMKilled);
+# at the CPU limit it is slowed down (throttled).
+resources:
+  requests:
+    cpu: 50m        # 5% of one CPU core
+    memory: 64Mi
+  limits:
+    cpu: 250m       # 25% of one CPU core
+    memory: 128Mi
+
+# Liveness: if it fails failureThreshold times in a row, restart the container.
+livenessProbe:
+  httpGet:
+    path: /health
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 2
+  failureThreshold: 3
+
+# Readiness: while it fails, send no traffic to the pod (no restart).
+readinessProbe:
+  httpGet:
+    path: /ready
+    port: http
+  periodSeconds: 5
+  timeoutSeconds: 2
+  failureThreshold: 3
+
+# Pod-level security: never run as root.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level security.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+service:
+  # ClusterIP = reachable only inside the cluster (use port-forward from your PC).
+  type: ClusterIP

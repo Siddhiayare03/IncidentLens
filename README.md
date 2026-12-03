@@ -30,7 +30,9 @@ IncidentLens/
 │   └── kubernetes.md         Step-by-step local Kubernetes guide
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
-│   └── k8s/                  Kubernetes Deployments and Services
+│   └── helm/
+│       ├── incidentlens-service/  Shared Helm chart (Deployment + Service)
+│       └── values/                Per-service settings (image, port)
 └── services/
     ├── orders/
     │   ├── app/              Application code
@@ -183,10 +185,11 @@ See **[docs/kubernetes.md](docs/kubernetes.md)** for the full guide: it explains
 ```powershell
 kind create cluster --config deploy/kind/kind-config.yaml
 kind load docker-image incidentlens-orders:0.2.0 incidentlens-payments:0.2.0 incidentlens-inventory:0.2.0 --name incidentlens
-kubectl --context kind-incidentlens apply -f deploy/k8s/namespace.yaml
-kubectl --context kind-incidentlens apply -f deploy/k8s/
+foreach ($s in 'orders','payments','inventory') { helm upgrade --install $s deploy/helm/incidentlens-service -f "deploy/helm/values/$s.yaml" -n incidentlens --create-namespace --kube-context kind-incidentlens --wait }
 kubectl --context kind-incidentlens -n incidentlens get pods
 ```
+
+The `foreach` line runs the same `helm` command once per service. [docs/helm.md](docs/helm.md) explains Helm, upgrades and rollbacks.
 
 ## Configuration
 
@@ -219,7 +222,7 @@ Settings are checked when the service starts: an invalid value stops the service
 ## Roadmap
 
 1. Local Application Foundation ✅
-2. **Kubernetes and Observability** (current: local cluster done; Helm and monitoring next)
+2. **Kubernetes and Observability** (current: local cluster and Helm done; monitoring next)
 3. CI/CD and GitOps
 4. SRE and Incident Management
 5. AI Investigation Engine

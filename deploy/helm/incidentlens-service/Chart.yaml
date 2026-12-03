@@ -1,0 +1,10 @@
+apiVersion: v2
+name: incidentlens-service
+description: >-
+  A reusable Helm chart for one IncidentLens microservice
+  (a Deployment and a Service). Installed once per service with its own values file.
+type: application
+# version: the version of this chart's templates. Bump it when templates change.
+version: 0.1.0
+# appVersion: default application version (each service's values file sets its own image tag).
+appVersion: "0.2.0"

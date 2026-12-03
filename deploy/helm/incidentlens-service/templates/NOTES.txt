@@ -1,0 +1,8 @@
+{{ include "incidentlens-service.name" . }} is deployed (release revision {{ .Release.Revision }}).
+
+Check the pod:
+  kubectl --context kind-incidentlens -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+
+Reach it from your PC:
+  kubectl --context kind-incidentlens -n {{ .Release.Namespace }} port-forward svc/{{ include "incidentlens-service.name" . }} {{ .Values.port }}:{{ .Values.port }}
+  then open http://localhost:{{ .Values.port }}/docs

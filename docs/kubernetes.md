@@ -20,10 +20,8 @@ This guide runs the three services on a Kubernetes cluster on your own PC. Every
 | File | Purpose |
 |---|---|
 | `deploy/kind/kind-config.yaml` | Defines the local cluster (name `incidentlens`, 1 node) |
-| `deploy/k8s/namespace.yaml` | Creates the `incidentlens` namespace |
-| `deploy/k8s/orders.yaml` | Deployment + Service for Orders (port 8001) |
-| `deploy/k8s/payments.yaml` | Deployment + Service for Payments (port 8002) |
-| `deploy/k8s/inventory.yaml` | Deployment + Service for Inventory (port 8003) |
+| `deploy/helm/incidentlens-service/` | Helm chart that creates each service's Deployment and Service (see [helm.md](helm.md)) |
+| `deploy/helm/values/*.yaml` | Per-service settings: image and port |
 
 ## ⚠️ Always say which cluster
 
@@ -71,15 +69,15 @@ docker build -t incidentlens-inventory:0.2.0 services\inventory
 kind load docker-image incidentlens-orders:0.2.0 incidentlens-payments:0.2.0 incidentlens-inventory:0.2.0 --name incidentlens
 ```
 
-## 3. Deploy
+## 3. Deploy with Helm
 
 ```powershell
-kubectl --context kind-incidentlens apply -f deploy/k8s/namespace.yaml
-kubectl --context kind-incidentlens apply -f deploy/k8s/
+helm upgrade --install orders    deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml    -n incidentlens --create-namespace --kube-context kind-incidentlens --wait
+helm upgrade --install payments  deploy/helm/incidentlens-service -f deploy/helm/values/payments.yaml  -n incidentlens --create-namespace --kube-context kind-incidentlens --wait
+helm upgrade --install inventory deploy/helm/incidentlens-service -f deploy/helm/values/inventory.yaml -n incidentlens --create-namespace --kube-context kind-incidentlens --wait
 ```
 
-- `apply` means "make the cluster match these files". Running it again is safe: unchanged resources show `unchanged`.
-- The namespace is applied first so it exists before the services that go into it.
+Each command installs one service from the shared chart, or upgrades it if it is already installed. [helm.md](helm.md) explains every part of these commands, plus how to upgrade and roll back.
 
 Check the pods:
 
@@ -120,7 +118,7 @@ Or open `http://localhost:8001/docs`. Press `Ctrl+C` to stop forwarding. Use `sv
 Delete the Orders pod, then watch Kubernetes create a replacement:
 
 ```powershell
-kubectl --context kind-incidentlens -n incidentlens delete pod -l app.kubernetes.io/name=orders
+kubectl --context kind-incidentlens -n incidentlens delete pod -l app.kubernetes.io/instance=orders
 kubectl --context kind-incidentlens -n incidentlens get pods -w
 ```
 
@@ -137,6 +135,8 @@ A new pod with a different name appears and becomes `1/1 Running` within a few s
 
 ## What the Deployment settings do
 
+These are the defaults in `deploy/helm/incidentlens-service/values.yaml`, shared by all three services.
+
 - **`replicas: 1`**: one pod per service. Each pod keeps its own in-memory data, so two pods would hold different orders. Running more copies needs the shared database from Phase 4.
 - **Liveness probe (`/health`)**: checked every 10 s. After 3 failures in a row, Kubernetes **restarts** the container.
 - **Readiness probe (`/ready`)**: checked every 5 s. While it fails, the pod gets **no traffic**, but it is not restarted.
@@ -145,14 +145,7 @@ A new pod with a different name appears and becomes `1/1 Running` within a few s
 
 ## Updating a service
 
-After changing code, build with a **new tag**, load it, and update the `image:` line in the matching YAML file:
-
-```powershell
-docker build -t incidentlens-orders:0.2.1 services\orders
-kind load docker-image incidentlens-orders:0.2.1 --name incidentlens
-# edit deploy/k8s/orders.yaml -> image: incidentlens-orders:0.2.1
-kubectl --context kind-incidentlens apply -f deploy/k8s/orders.yaml
-```
+After changing code, build with a **new tag**, load it, change `tag:` in the service's values file, and run `helm upgrade`. See "Deploy a new version of a service" in [helm.md](helm.md).
 
 Reusing the same tag doesn't work reliably, because Kubernetes thinks it already has that image.
 
