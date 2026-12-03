@@ -6,9 +6,11 @@ Run locally (from services/orders):
 
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.config import get_settings
+from app.metrics import MetricsMiddleware
 from app.models import HealthResponse, ReadyResponse
 from app.routes import router
 
@@ -23,6 +25,7 @@ app = FastAPI(
     title="IncidentLens Orders Service",
     version=settings.service_version,
 )
+app.add_middleware(MetricsMiddleware)
 app.include_router(router)
 
 
@@ -44,3 +47,9 @@ def ready() -> ReadyResponse:
     In Phase 4 it will also check the database connection.
     """
     return ReadyResponse(status="ready", service=settings.service_name)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    """Prometheus scrape endpoint, in Prometheus' plain-text format."""
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)

@@ -1,0 +1,24 @@
+{{- /*
+Packs every dashboards/*.json file into a ConfigMap. Grafana's sidecar container
+notices ConfigMaps with the grafana_dashboard label and loads them automatically,
+so dashboards are managed in Git instead of being clicked together by hand.
+*/ -}}
+{{- if .Values.dashboards.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-dashboards
+  labels:
+    {{ .Values.dashboards.label }}: {{ .Values.dashboards.labelValue | quote }}
+    app.kubernetes.io/part-of: incidentlens
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+  annotations:
+    # Put the dashboards in their own Grafana folder.
+    grafana_folder: {{ .Values.dashboards.folder | quote }}
+data:
+{{- range $path, $_ := .Files.Glob "dashboards/*.json" }}
+  {{ base $path }}: |-
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}
+{{- end }}

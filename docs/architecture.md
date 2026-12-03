@@ -76,6 +76,21 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - **Helm:** one shared chart (`deploy/helm/incidentlens-service`) is installed three times, as separate releases named `orders`, `payments` and `inventory`. Each release has its own small values file in `deploy/helm/values/`. Shared settings (probes, limits, security) live in one place, but each service can still be upgraded or rolled back on its own.
 - Files: `deploy/kind/kind-config.yaml` and `deploy/helm/`. See [kubernetes.md](kubernetes.md) and [helm.md](helm.md) for the step-by-step guides.
 
+## Observability (Phase 2)
+
+```
+ services (/metrics) ◄── scrape every 30s ── Prometheus ──► Grafana dashboards
+                                                │
+                                                └── alert rules ──► Alertmanager
+```
+
+- Each service exposes **request metrics** (`http_requests_total`, `http_request_duration_seconds`) and **one business metric**, via `app/metrics.py`. The `route` label is the route *pattern* (to avoid high cardinality), and probe/scrape endpoints are excluded so they don't hide real traffic.
+- A **ServiceMonitor** (from our Helm chart) tells Prometheus to scrape each service.
+- The monitoring stack is **kube-prometheus-stack** (Prometheus Operator, Prometheus, Grafana, Alertmanager, kube-state-metrics, node-exporter) in the `monitoring` namespace, configured by `deploy/monitoring/kube-prometheus-stack-values.yaml`.
+- The Grafana admin password is a random value in a Kubernetes Secret, never stored in Git.
+- Dashboards are stored as JSON in Git and shipped by the `incidentlens-monitoring` chart. Alert rules will be added to the same chart in Milestone 2.6.
+- See [observability.md](observability.md).
+
 ## Data design notes
 
 - **IDs** for orders and payments are random UUIDs, created by the service.

@@ -67,3 +67,9 @@ securityContext:
 service:
   # ClusterIP = reachable only inside the cluster (use port-forward from your PC).
   type: ClusterIP
+
+# Prometheus scraping. Creates a ServiceMonitor; needs kube-prometheus-stack installed.
+metrics:
+  enabled: true
+  path: /metrics
+  interval: 30s

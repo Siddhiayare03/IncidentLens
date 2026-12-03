@@ -1,0 +1,9 @@
+# Grafana dashboards: every JSON file in dashboards/ is loaded into Grafana.
+dashboards:
+  enabled: true
+  # Grafana's dashboard sidecar watches for ConfigMaps with this label
+  # (matches grafana.sidecar.dashboards.label in kube-prometheus-stack).
+  label: grafana_dashboard
+  labelValue: "1"
+  # Grafana folder the dashboards appear in.
+  folder: IncidentLens

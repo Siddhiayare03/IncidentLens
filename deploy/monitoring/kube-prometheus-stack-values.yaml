@@ -1,0 +1,107 @@
+# Settings for kube-prometheus-stack (Prometheus + Grafana + Alertmanager)
+# on the local kind cluster. Only values that differ from the chart defaults.
+#
+# Install (see docs/observability.md):
+#   helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack
+#     --version 94.4.1 -n monitoring -f deploy/monitoring/kube-prometheus-stack-values.yaml ...
+
+# ---------- Cluster components kind hides ----------
+# kind runs these bound to localhost inside the node, so Prometheus can't reach them.
+# Scraping them would only produce permanent "target down" false alarms.
+kubeEtcd:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+windowsMonitoring:
+  enabled: false
+
+defaultRules:
+  rules:
+    # Matching alert rules for the components disabled above.
+    etcd: false
+    kubeControllerManager: false
+    kubeProxy: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    windows: false
+
+# ---------- Prometheus ----------
+prometheus:
+  prometheusSpec:
+    # Pick up every ServiceMonitor / PodMonitor / rule in the cluster,
+    # not only those created by this Helm release. Our services' ServiceMonitors
+    # come from the incidentlens-service chart.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    # Keep 2 days of data. No persistent disk: data is lost if Prometheus restarts (fine locally).
+    retention: 2d
+    resources:
+      requests:
+        cpu: 100m
+        memory: 400Mi
+      limits:
+        memory: 1Gi
+
+# ---------- Alertmanager ----------
+# Receives alerts from Prometheus. Notification channels (Discord) come in Phase 3.
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
+
+# ---------- Grafana ----------
+grafana:
+  # Admin login comes from a Kubernetes Secret created by hand (never stored in Git).
+  # See docs/observability.md, "Create the Grafana admin password".
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 384Mi
+  # Load dashboards from any ConfigMap labelled grafana_dashboard: "1" (default),
+  # which is how the incidentlens-monitoring chart ships its dashboard.
+  # The grafana_folder annotation on that ConfigMap puts them in an "IncidentLens" folder.
+  sidecar:
+    dashboards:
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+
+# ---------- Supporting components ----------
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      memory: 64Mi

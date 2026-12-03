@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.metrics import ORDERS_CREATED
 from app.models import Order, OrderCreate
 from app.storage import OrderStore, get_store
 
@@ -18,6 +19,7 @@ StoreDep = Annotated[OrderStore, Depends(get_store)]
 @router.post("", response_model=Order, status_code=status.HTTP_201_CREATED)
 def create_order(order_in: OrderCreate, store: StoreDep) -> Order:
     order = store.add(order_in)
+    ORDERS_CREATED.inc()
     logger.info("Created order %s for customer %s", order.id, order.customer_id)
     return order
 

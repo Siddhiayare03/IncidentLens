@@ -9,7 +9,7 @@ This guide runs the three services on a Kubernetes cluster on your own PC. Every
 | **Cluster** | A group of machines (here, one Docker container) that Kubernetes manages |
 | **Node** | One machine in the cluster. kind runs a node as a Docker container |
 | **Pod** | The smallest unit Kubernetes runs: one (or more) containers with a shared address |
-| **Deployment** | Instructions such as "always keep 1 pod of `incidentlens-orders:0.2.0` running". If the pod dies, the Deployment creates a new one |
+| **Deployment** | Instructions such as "always keep 1 pod of `incidentlens-orders:0.3.0` running". If the pod dies, the Deployment creates a new one |
 | **Service** | A stable name and address (e.g. `orders:8001`) that always reaches the current pod, even after pods are replaced |
 | **Namespace** | A separate area inside the cluster. Our services live in `incidentlens` |
 | **kubectl** | The command-line tool that talks to a cluster |
@@ -63,13 +63,15 @@ incidentlens-control-plane   Ready    control-plane   44s   v1.37.0
 The cluster can't see images on your PC's Docker, so they must be copied in:
 
 ```powershell
-docker build -t incidentlens-orders:0.2.0 services\orders
-docker build -t incidentlens-payments:0.2.0 services\payments
-docker build -t incidentlens-inventory:0.2.0 services\inventory
-kind load docker-image incidentlens-orders:0.2.0 incidentlens-payments:0.2.0 incidentlens-inventory:0.2.0 --name incidentlens
+docker build -t incidentlens-orders:0.3.0 services\orders
+docker build -t incidentlens-payments:0.3.0 services\payments
+docker build -t incidentlens-inventory:0.3.0 services\inventory
+kind load docker-image incidentlens-orders:0.3.0 incidentlens-payments:0.3.0 incidentlens-inventory:0.3.0 --name incidentlens
 ```
 
 ## 3. Deploy with Helm
+
+> **First time on a new cluster?** Install the monitoring stack first (see [observability.md](observability.md), "Install the monitoring stack", steps 1–3). The services' chart creates a ServiceMonitor, a Kubernetes type that only exists once the monitoring stack is installed.
 
 ```powershell
 helm upgrade --install orders    deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml    -n incidentlens --create-namespace --kube-context kind-incidentlens --wait

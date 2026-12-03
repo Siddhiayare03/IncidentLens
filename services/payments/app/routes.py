@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.metrics import PAYMENTS_TOTAL
 from app.models import Payment, PaymentCreate
 from app.storage import PaymentStore, get_store
 
@@ -18,6 +19,7 @@ StoreDep = Annotated[PaymentStore, Depends(get_store)]
 @router.post("", response_model=Payment, status_code=status.HTTP_201_CREATED)
 def create_payment(payment_in: PaymentCreate, store: StoreDep) -> Payment:
     payment = store.add(payment_in)
+    PAYMENTS_TOTAL.labels(payment.currency).inc()
     logger.info(
         "Payment %s completed for order %s: %s %s",
         payment.id,

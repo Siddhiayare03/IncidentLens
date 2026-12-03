@@ -33,10 +33,13 @@ deploy/helm/incidentlens-service/   +  values/orders.yaml     →  release "orde
 | `deploy/helm/incidentlens-service/templates/_helpers.tpl` | Reusable snippets: the resource name and standard labels |
 | `deploy/helm/incidentlens-service/templates/deployment.yaml` | Template for the Deployment |
 | `deploy/helm/incidentlens-service/templates/service.yaml` | Template for the Service |
+| `deploy/helm/incidentlens-service/templates/servicemonitor.yaml` | Tells Prometheus to scrape the service's `/metrics` every 30 s. Switch off with `metrics.enabled: false` |
 | `deploy/helm/incidentlens-service/templates/NOTES.txt` | Message printed after install (the port-forward command) |
 | `deploy/helm/values/<service>.yaml` | What is different for one service: image name, tag and port |
 
 ## Install or update all services
+
+The chart creates a **ServiceMonitor**, which needs the monitoring stack to be installed first ([observability.md](observability.md)). Without it, add `--set metrics.enabled=false` to each command.
 
 Run these from the `IncidentLens` folder:
 
@@ -72,9 +75,9 @@ helm list -n incidentlens --kube-context kind-incidentlens
 
 ```
 NAME       NAMESPACE     REVISION  STATUS    CHART                       APP VERSION
-inventory  incidentlens  1         deployed  incidentlens-service-0.1.0  0.2.0
-orders     incidentlens  1         deployed  incidentlens-service-0.1.0  0.2.0
-payments   incidentlens  1         deployed  incidentlens-service-0.1.0  0.2.0
+inventory  incidentlens  1         deployed  incidentlens-service-0.2.0  0.3.0
+orders     incidentlens  1         deployed  incidentlens-service-0.2.0  0.3.0
+payments   incidentlens  1         deployed  incidentlens-service-0.2.0  0.3.0
 ```
 
 ## Change a setting
@@ -110,9 +113,9 @@ A rollback doesn't delete history: it creates a **new** revision (3) that is a c
 ## Deploy a new version of a service
 
 ```powershell
-docker build -t incidentlens-orders:0.2.1 services\orders
-kind load docker-image incidentlens-orders:0.2.1 --name incidentlens
-# edit deploy/helm/values/orders.yaml -> tag: "0.2.1"
+docker build -t incidentlens-orders:0.3.1 services\orders
+kind load docker-image incidentlens-orders:0.3.1 --name incidentlens
+# edit deploy/helm/values/orders.yaml -> tag: "0.3.1"
 helm upgrade --install orders deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml -n incidentlens --kube-context kind-incidentlens --wait
 ```
 
@@ -143,6 +146,7 @@ This removes the Deployment and Service for that release. Repeat for `payments` 
 | `image.repository must be set in the service's values file` | Installed without `-f deploy/helm/values/<service>.yaml` | Add the `-f` option |
 | `UPGRADE FAILED: context deadline exceeded` | `--wait` timed out because the pod never became ready | `kubectl --context kind-incidentlens -n incidentlens get pods` and `describe pod` to find out why (often `ErrImagePull`: the image wasn't loaded into kind) |
 | `... exists and cannot be imported into the current release` | A Deployment/Service with that name was created outside Helm (e.g. with `kubectl apply`) | Delete it with `kubectl delete deployment,service <name> -n incidentlens`, then install again |
+| `no matches for kind "ServiceMonitor"` | The monitoring stack isn't installed | Install it ([observability.md](observability.md)) or add `--set metrics.enabled=false` |
 | `Error: release: not found` | Wrong release name or namespace | `helm list -A --kube-context kind-incidentlens` shows every release |
 | `parse error` / `YAML parse error` | Wrong indentation in a template or values file | Run `helm template ...` to see the line, and check spaces (YAML doesn't allow tabs) |
 | `another operation (install/upgrade/rollback) is in progress` | A previous Helm command was interrupted | `helm history <release> ...`, then `helm rollback <release> <last good revision>` |

@@ -1,0 +1,22 @@
+{{- /*
+A ServiceMonitor tells Prometheus (via the Prometheus Operator) which Service to
+scrape, on which port and path, and how often. It needs the monitoring stack
+(kube-prometheus-stack) to be installed first, because that stack adds the
+ServiceMonitor type to Kubernetes.
+*/ -}}
+{{- if .Values.metrics.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "incidentlens-service.name" . }}
+  labels:
+    {{- include "incidentlens-service.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "incidentlens-service.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: {{ .Values.metrics.path }}
+      interval: {{ .Values.metrics.interval }}
+{{- end }}
