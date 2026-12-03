@@ -51,9 +51,29 @@ Each service has its own `requirements.txt`, tests, Dockerfile and `.env.example
 | `.dockerignore` excludes tests and `.env` | Smaller image, and secrets are never copied in |
 | `PYTHONUNBUFFERED=1` | Logs appear immediately in `docker logs`, which Loki will collect in Phase 2 |
 
-## Health endpoint
+## Health endpoints
 
-`GET /health` returns `{"status": "ok", "service": "<name>", "version": "<version>"}` with HTTP 200 when the process is running. In Phase 2 Kubernetes will use it as a **liveness probe**, a regular check that restarts the container if it stops answering.
+| Endpoint | Question it answers | Kubernetes probe | What happens on failure |
+|---|---|---|---|
+| `GET /health` | "Is the process working?" | Liveness | The container is **restarted** |
+| `GET /ready` | "Can it accept requests right now?" | Readiness | The pod gets **no traffic** until it recovers, but it is not restarted |
+
+Both always succeed today. In Phase 4, `/ready` will also check the database, so a database outage stops traffic instead of causing pointless restarts.
+
+## Kubernetes deployment (Phase 2)
+
+```
+   your PC                         kind cluster "incidentlens" (a Docker container)
+ ┌──────────┐  port-forward   ┌──────────────── namespace: incidentlens ─────────────────┐
+ │ browser/ │ ──────────────► │  Service orders:8001  ──►  Pod (Deployment orders)       │
+ │ terminal │                 │  Service payments:8002 ──► Pod (Deployment payments)     │
+ └──────────┘                 │  Service inventory:8003 ─► Pod (Deployment inventory)    │
+                              └──────────────────────────────────────────────────────────┘
+```
+
+- Each service has a **Deployment** (keeps 1 pod running and replaces it if it dies) and a **ClusterIP Service** (a stable internal address).
+- Pods have CPU and memory **requests and limits**, and run as non-root with a read-only filesystem and no Linux capabilities.
+- Files: `deploy/kind/kind-config.yaml` and `deploy/k8s/*.yaml`. See [kubernetes.md](kubernetes.md) for the step-by-step guide.
 
 ## Data design notes
 

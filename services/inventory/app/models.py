@@ -11,6 +11,11 @@ class HealthResponse(BaseModel):
     version: str
 
 
+class ReadyResponse(BaseModel):
+    status: Literal["ready"]
+    service: str
+
+
 class StockUpdate(BaseModel):
     """What a client sends to set an item's name and stock level."""
 

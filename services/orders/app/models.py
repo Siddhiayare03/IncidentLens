@@ -12,6 +12,11 @@ class HealthResponse(BaseModel):
     version: str
 
 
+class ReadyResponse(BaseModel):
+    status: Literal["ready"]
+    service: str
+
+
 class OrderCreate(BaseModel):
     """What a client must send to create an order."""
 

@@ -4,18 +4,18 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
-> **Current status: Phase 1, Local Application Foundation.**
-> Three independent FastAPI microservices that run locally and in Docker. Kubernetes, monitoring, CI/CD and AI come in later phases.
+> **Current status: Phase 2, Kubernetes and Observability (in progress).**
+> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind). Monitoring, CI/CD and AI come next.
 
 ## Services
 
 | Service | Port | What it does | Endpoints |
 |---|---|---|---|
-| Orders | 8001 | Creates and lists orders | `GET /health`, `POST /orders`, `GET /orders`, `GET /orders/{id}` |
-| Payments | 8002 | Records payments for orders | `GET /health`, `POST /payments`, `GET /payments`, `GET /payments/{id}` |
-| Inventory | 8003 | Tracks stock levels (starts with 3 sample items) | `GET /health`, `GET /inventory`, `GET /inventory/{item_id}`, `PUT /inventory/{item_id}` |
+| Orders | 8001 | Creates and lists orders | `POST /orders`, `GET /orders`, `GET /orders/{id}` |
+| Payments | 8002 | Records payments for orders | `POST /payments`, `GET /payments`, `GET /payments/{id}` |
+| Inventory | 8003 | Tracks stock levels (starts with 3 sample items) | `GET /inventory`, `GET /inventory/{item_id}`, `PUT /inventory/{item_id}` |
 
-Every running service has interactive API docs at `http://localhost:<port>/docs`.
+Every service also has `GET /health` (liveness: is it working?) and `GET /ready` (readiness: can it take requests?), plus interactive API docs at `http://localhost:<port>/docs`. There is no page at `/` itself, so `http://localhost:8001/` returns `{"detail":"Not Found"}`.
 
 See [docs/architecture.md](docs/architecture.md) for how the services are designed.
 
@@ -25,7 +25,12 @@ See [docs/architecture.md](docs/architecture.md) for how the services are design
 IncidentLens/
 ├── README.md                 This file
 ├── CLAUDE.md                 Project instructions for Claude Code
-├── docs/architecture.md      Architecture notes
+├── docs/
+│   ├── architecture.md       Architecture notes
+│   └── kubernetes.md         Step-by-step local Kubernetes guide
+├── deploy/
+│   ├── kind/kind-config.yaml Local cluster definition
+│   └── k8s/                  Kubernetes Deployments and Services
 └── services/
     ├── orders/
     │   ├── app/              Application code
@@ -148,9 +153,9 @@ Data is kept in memory, so it is lost when a service restarts. This is expected 
 Make sure Docker Desktop is running, then from the `IncidentLens` folder:
 
 ```powershell
-docker build -t incidentlens-orders:0.1.0 services\orders
-docker build -t incidentlens-payments:0.1.0 services\payments
-docker build -t incidentlens-inventory:0.1.0 services\inventory
+docker build -t incidentlens-orders:0.2.0 services\orders
+docker build -t incidentlens-payments:0.2.0 services\payments
+docker build -t incidentlens-inventory:0.2.0 services\inventory
 ```
 
 - `docker build` follows the `Dockerfile` in that folder to create an **image**, a packaged copy of the service and everything it needs.
@@ -159,7 +164,7 @@ docker build -t incidentlens-inventory:0.1.0 services\inventory
 Run a container from an image:
 
 ```powershell
-docker run -d --rm --name orders -p 8001:8001 incidentlens-orders:0.1.0
+docker run -d --rm --name orders -p 8001:8001 incidentlens-orders:0.2.0
 Invoke-RestMethod http://localhost:8001/health
 docker logs orders
 docker stop orders
@@ -170,6 +175,18 @@ docker stop orders
 - `docker logs` shows what the service printed. `docker stop` stops it.
 
 The containers run as a normal user (`appuser`), not as root, which limits the damage if a service is ever compromised.
+
+## 5. Run on local Kubernetes
+
+See **[docs/kubernetes.md](docs/kubernetes.md)** for the full guide: it explains the concepts, the commands, the expected output and the troubleshooting steps. The short version:
+
+```powershell
+kind create cluster --config deploy/kind/kind-config.yaml
+kind load docker-image incidentlens-orders:0.2.0 incidentlens-payments:0.2.0 incidentlens-inventory:0.2.0 --name incidentlens
+kubectl --context kind-incidentlens apply -f deploy/k8s/namespace.yaml
+kubectl --context kind-incidentlens apply -f deploy/k8s/
+kubectl --context kind-incidentlens -n incidentlens get pods
+```
 
 ## Configuration
 
@@ -182,7 +199,7 @@ Copy-Item services\orders\.env.example services\orders\.env
 | Variable | Default | Meaning |
 |---|---|---|
 | `SERVICE_NAME` | service folder name | Name reported by `/health` |
-| `SERVICE_VERSION` | `0.1.0` | Version reported by `/health` |
+| `SERVICE_VERSION` | `0.2.0` | Version reported by `/health` |
 | `LOG_LEVEL` | `INFO` | One of `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 
 Settings are checked when the service starts: an invalid value stops the service straight away with a clear error. `.env` files are ignored by Git, so never put real secrets in `.env.example`.
@@ -201,8 +218,8 @@ Settings are checked when the service starts: an invalid value stops the service
 
 ## Roadmap
 
-1. **Local Application Foundation** (current)
-2. Kubernetes and Observability
+1. Local Application Foundation ✅
+2. **Kubernetes and Observability** (current: local cluster done; Helm and monitoring next)
 3. CI/CD and GitOps
 4. SRE and Incident Management
 5. AI Investigation Engine

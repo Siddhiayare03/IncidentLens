@@ -1,0 +1,8 @@
+# A namespace is a separate area inside the cluster.
+# All IncidentLens services live here, apart from Kubernetes' own system pods.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: incidentlens
+  labels:
+    app.kubernetes.io/part-of: incidentlens

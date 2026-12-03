@@ -1,0 +1,11 @@
+# Local Kubernetes cluster for IncidentLens, created with kind.
+#
+# Create:  kind create cluster --config deploy/kind/kind-config.yaml
+# Delete:  kind delete cluster --name incidentlens
+#
+# kind names the kubectl context "kind-incidentlens".
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: incidentlens
+nodes:
+  - role: control-plane
