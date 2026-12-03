@@ -1,0 +1,209 @@
+# IncidentLens
+
+IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, investigating them, finding their root cause (RCA), and fixing them safely once a human approves.
+
+It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
+
+> **Current status: Phase 1, Local Application Foundation.**
+> Three independent FastAPI microservices that run locally and in Docker. Kubernetes, monitoring, CI/CD and AI come in later phases.
+
+## Services
+
+| Service | Port | What it does | Endpoints |
+|---|---|---|---|
+| Orders | 8001 | Creates and lists orders | `GET /health`, `POST /orders`, `GET /orders`, `GET /orders/{id}` |
+| Payments | 8002 | Records payments for orders | `GET /health`, `POST /payments`, `GET /payments`, `GET /payments/{id}` |
+| Inventory | 8003 | Tracks stock levels (starts with 3 sample items) | `GET /health`, `GET /inventory`, `GET /inventory/{item_id}`, `PUT /inventory/{item_id}` |
+
+Every running service has interactive API docs at `http://localhost:<port>/docs`.
+
+See [docs/architecture.md](docs/architecture.md) for how the services are designed.
+
+## Project structure
+
+```
+IncidentLens/
+├── README.md                 This file
+├── CLAUDE.md                 Project instructions for Claude Code
+├── docs/architecture.md      Architecture notes
+└── services/
+    ├── orders/
+    │   ├── app/              Application code
+    │   │   ├── main.py       Creates the FastAPI app and the /health endpoint
+    │   │   ├── config.py     Reads and validates settings from environment variables
+    │   │   ├── models.py     Pydantic models (valid request/response shapes)
+    │   │   ├── routes.py     Business endpoints (/orders)
+    │   │   └── storage.py    In-memory data store (replaced by PostgreSQL later)
+    │   ├── tests/            pytest tests
+    │   ├── Dockerfile        How to build the container image
+    │   ├── .dockerignore     Files kept out of the image
+    │   ├── .env.example      Example settings (copy to .env)
+    │   ├── requirements.txt      Runtime dependencies
+    │   ├── requirements-dev.txt  Runtime + test dependencies
+    │   └── pyproject.toml    pytest configuration
+    ├── payments/             Same layout
+    └── inventory/            Same layout
+```
+
+## Prerequisites
+
+- Windows with PowerShell
+- Python 3.12 (`python --version` should print `Python 3.12.x`)
+- Docker Desktop (running) for the Docker steps
+
+## 1. Set up the Python environment (once)
+
+Run these from the `IncidentLens` folder:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r services\orders\requirements-dev.txt -r services\payments\requirements-dev.txt -r services\inventory\requirements-dev.txt
+```
+
+What these do:
+- `python -m venv .venv` creates a **virtual environment**, a private folder of Python packages for this project only, so it doesn't clash with other projects.
+- `Activate.ps1` switches your terminal to use it. Your prompt will start with `(.venv)`. Run this again each time you open a new terminal.
+- `pip install -r ...` installs the packages listed in each service's requirements file.
+
+One shared virtual environment is used for local development because all three services use the same versions. Each Docker image still installs only its own service's `requirements.txt`.
+
+## 2. Run the tests
+
+Each service is tested from its own folder:
+
+```powershell
+cd services\orders
+pytest
+cd ..\payments
+pytest
+cd ..\inventory
+pytest
+cd ..\..
+```
+
+Expected output (Orders shown):
+
+```
+12 passed in 0.19s
+```
+
+The tests check successful requests, invalid input (HTTP 422), missing records (HTTP 404) and the health endpoint. Each test gets a fresh, empty data store, so tests can't affect each other.
+
+## 3. Run a service locally
+
+```powershell
+cd services\orders
+uvicorn app.main:app --port 8001 --reload
+```
+
+- `uvicorn` is the web server that runs the FastAPI app.
+- `app.main:app` means "the variable `app` inside `app/main.py`".
+- `--reload` restarts the server automatically when you save a code change (development only).
+
+Expected output:
+
+```
+INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+INFO:     Application startup complete.
+```
+
+To run all three at once, open three terminals (activate `.venv` in each), and use port `8002` in `services\payments` and `8003` in `services\inventory`. Press `Ctrl+C` to stop a service.
+
+### Check that it works
+
+In another terminal:
+
+```powershell
+Invoke-RestMethod http://localhost:8001/health
+```
+
+Expected output:
+
+```
+status service version
+------ ------- -------
+ok     orders  0.1.0
+```
+
+Try the business endpoints:
+
+```powershell
+# Create an order
+Invoke-RestMethod -Method Post -Uri http://localhost:8001/orders -ContentType 'application/json' -Body '{"customer_id":"cust-001","item_id":"item-001","quantity":2}'
+
+# Make a payment (amount is sent as a string so it stays exact)
+Invoke-RestMethod -Method Post -Uri http://localhost:8002/payments -ContentType 'application/json' -Body '{"order_id":"ord-001","amount":"499.99"}'
+
+# Look at stock
+Invoke-RestMethod http://localhost:8003/inventory
+```
+
+Or open `http://localhost:8001/docs` in a browser and use the **Try it out** buttons.
+
+Data is kept in memory, so it is lost when a service restarts. This is expected in Phase 1.
+
+## 4. Build and run with Docker
+
+Make sure Docker Desktop is running, then from the `IncidentLens` folder:
+
+```powershell
+docker build -t incidentlens-orders:0.1.0 services\orders
+docker build -t incidentlens-payments:0.1.0 services\payments
+docker build -t incidentlens-inventory:0.1.0 services\inventory
+```
+
+- `docker build` follows the `Dockerfile` in that folder to create an **image**, a packaged copy of the service and everything it needs.
+- `-t name:tag` gives the image a name and a version.
+
+Run a container from an image:
+
+```powershell
+docker run -d --rm --name orders -p 8001:8001 incidentlens-orders:0.1.0
+Invoke-RestMethod http://localhost:8001/health
+docker logs orders
+docker stop orders
+```
+
+- `-d` runs it in the background. `--rm` deletes the container when it stops.
+- `-p 8001:8001` connects port 8001 on your computer to port 8001 in the container.
+- `docker logs` shows what the service printed. `docker stop` stops it.
+
+The containers run as a normal user (`appuser`), not as root, which limits the damage if a service is ever compromised.
+
+## Configuration
+
+Settings are read from environment variables. For local runs they can also come from a `.env` file in the service folder:
+
+```powershell
+Copy-Item services\orders\.env.example services\orders\.env
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SERVICE_NAME` | service folder name | Name reported by `/health` |
+| `SERVICE_VERSION` | `0.1.0` | Version reported by `/health` |
+| `LOG_LEVEL` | `INFO` | One of `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+
+Settings are checked when the service starts: an invalid value stops the service straight away with a clear error. `.env` files are ignored by Git, so never put real secrets in `.env.example`.
+
+## Troubleshooting
+
+| Problem | Cause | Fix |
+|---|---|---|
+| `Activate.ps1 cannot be loaded because running scripts is disabled` | PowerShell blocks scripts by default | Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then try again |
+| `pytest` or `uvicorn` is not recognized | The virtual environment is not active | Run `.\.venv\Scripts\Activate.ps1` from the `IncidentLens` folder |
+| `ModuleNotFoundError: No module named 'app'` | The command was run from the wrong folder | `cd` into the service folder (e.g. `services\orders`) first |
+| `[Errno 10048] ... address already in use` | Something else is using that port | Stop the other service or container (`docker ps`, then `docker stop <name>`) |
+| `ValidationError ... log_level` at startup | `LOG_LEVEL` has an invalid value | Use one of the allowed values, or remove the variable |
+| `error during connect` / `cannot find the file specified` with Docker | Docker Desktop is not running | Start Docker Desktop and wait until it says "running" |
+| HTTP 422 response | The request body failed validation | Read the `detail` field in the response; it names the field that is wrong |
+
+## Roadmap
+
+1. **Local Application Foundation** (current)
+2. Kubernetes and Observability
+3. CI/CD and GitOps
+4. SRE and Incident Management
+5. AI Investigation Engine
+6. Evaluation and Controlled Remediation

@@ -1,0 +1,63 @@
+# IncidentLens Architecture
+
+## Phase 1: Application Services
+
+IncidentLens monitors three sample microservices. Each one is a small FastAPI application that can be built, tested and deployed on its own.
+
+```
+             ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐
+  client ──► │  Orders  :8001   │  │ Payments  :8002  │  │ Inventory :8003  │
+             │  /health         │  │  /health         │  │  /health         │
+             │  /orders         │  │  /payments       │  │  /inventory      │
+             └──────────────────┘  └──────────────────┘  └──────────────────┘
+                 in-memory             in-memory             in-memory
+```
+
+In Phase 1 the services **do not call each other**. Each one stands alone, which keeps it simple to run and test. Calls between services can be added later, when they're useful for showing how a failure in one service spreads to another.
+
+## Layers inside each service
+
+Every service uses the same small set of layers:
+
+| Layer | File | Responsibility |
+|---|---|---|
+| Entry point | `app/main.py` | Creates the FastAPI app, sets up logging, defines `/health` |
+| Configuration | `app/config.py` | Reads settings from environment variables and checks them when the service starts |
+| API | `app/routes.py` | HTTP endpoints. Turns requests into store calls, and returns 404 when something isn't found |
+| Validation | `app/models.py` | Pydantic models. Invalid input is rejected with HTTP 422 before any code runs |
+| Data | `app/storage.py` | A store class kept in memory. Routes get it through FastAPI's dependency injection (`Depends(get_store)`) |
+
+### Why dependency injection for storage
+
+The routes don't create the store themselves: FastAPI hands it to them. This gives two benefits:
+
+1. **Tests** swap in a fresh store for every test (see `tests/conftest.py`), so tests never share data.
+2. **Phase 4** can replace the in-memory store with a PostgreSQL-backed store without rewriting the routes.
+
+### Why each service is separate
+
+Each service has its own `requirements.txt`, tests, Dockerfile and `.env.example`, and there is no shared code library. This repeats a few lines (health check, config), but it means:
+- one service's dependencies can change without affecting the others
+- each service gets its own image, version and deployment
+- Kubernetes (Phase 2) and CI (Phase 3) can treat each service as a separate unit
+
+## Container images
+
+| Choice | Reason |
+|---|---|
+| `python:3.12-slim` base | Small official image; fewer packages means fewer security issues |
+| Dependencies installed before the code is copied | Docker reuses the cached dependency layer when only code changes, so rebuilds are faster |
+| Runs as `appuser` (UID 10001), not root | Least privilege: a compromised process has limited power |
+| `.dockerignore` excludes tests and `.env` | Smaller image, and secrets are never copied in |
+| `PYTHONUNBUFFERED=1` | Logs appear immediately in `docker logs`, which Loki will collect in Phase 2 |
+
+## Health endpoint
+
+`GET /health` returns `{"status": "ok", "service": "<name>", "version": "<version>"}` with HTTP 200 when the process is running. In Phase 2 Kubernetes will use it as a **liveness probe**, a regular check that restarts the container if it stops answering.
+
+## Data design notes
+
+- **IDs** for orders and payments are random UUIDs, created by the service.
+- **Money** (`Payments.amount`) uses `Decimal`, not `float`, so values like `0.10` stay exact. It appears as a string in JSON (`"499.99"`), at most 2 decimal places.
+- **Timestamps** are stored in UTC.
+- **Inventory** starts with three sample items. `PUT /inventory/{item_id}` creates an item or replaces it.

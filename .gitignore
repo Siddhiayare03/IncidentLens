@@ -1,0 +1,106 @@
+# ==========================================
+# INCIDENTLENS - GIT IGNORE
+# ==========================================
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# ---------- Virtual Environments ----------
+.venv/
+venv/
+env/
+ENV/
+.python-version
+
+# ---------- Python Testing ----------
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+test-results/
+
+# ---------- Environment Variables & Secrets ----------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials/
+credentials.json
+service-account.json
+
+# ---------- IDE and Editors ----------
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ---------- Logs ----------
+*.log
+logs/
+log/
+
+# ---------- Build and Distribution ----------
+build/
+dist/
+*.egg-info/
+.eggs/
+wheels/
+pip-wheel-metadata/
+
+# ---------- Docker ----------
+.docker/
+docker-data/
+
+# ---------- Terraform ----------
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Keep example Terraform variable files
+!*.example.tfvars
+
+# ---------- Kubernetes ----------
+# Do not ignore Kubernetes YAML manifests.
+# Keep deployment configurations in Git.
+
+# ---------- Generated Reports ----------
+reports/generated/
+eval/results/
+eval/reports/generated/
+
+# ---------- Database ----------
+*.sqlite
+*.sqlite3
+*.db
+
+# ---------- Temporary Files ----------
+tmp/
+temp/
+.cache/
+*.tmp
+*.bak
+*.orig
+
+# ---------- OS Files ----------
+.DS_Store
+Thumbs.db
+Desktop.ini

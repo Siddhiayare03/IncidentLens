@@ -1,0 +1,24 @@
+# Small official Python image (Debian-based, without extra tools).
+FROM python:3.12-slim
+
+# Don't write .pyc files, and print logs immediately (no buffering).
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+# Install dependencies first so Docker can reuse this layer when only code changes.
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+
+COPY app ./app
+
+# Run as a normal user, not root.
+RUN useradd --create-home --uid 10001 appuser
+USER appuser
+
+EXPOSE 8002
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8002"]
