@@ -18,4 +18,7 @@ spec:
   syncPolicy:
     automated:
       prune: true      # an app file deleted from Git -> the Application is deleted
-      selfHeal: true   # a manual change to an Application is undone
+      # No selfHeal here (the service apps do have it): this lets you pause ONE app for a
+      # drill or an incident with `kubectl patch` (docs/gitops.md, "Pause an app").
+      # The pause ends when the app's file changes in Git or you re-apply it.
+      selfHeal: false
