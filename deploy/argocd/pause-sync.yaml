@@ -1,0 +1,8 @@
+# Patch that pauses automated sync (and self-heal) for ONE Argo CD Application, for a drill
+# or an incident. Usage (docs/gitops.md, "Pause an app"):
+#   kubectl --context kind-incidentlens -n argocd patch application <app> --type merge --patch-file deploy/argocd/pause-sync.yaml
+# Resume by re-applying the app from Git:
+#   kubectl --context kind-incidentlens apply -f deploy/argocd/apps/<app>.yaml
+spec:
+  syncPolicy:
+    automated: null

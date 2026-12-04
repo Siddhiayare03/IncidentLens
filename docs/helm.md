@@ -1,6 +1,8 @@
 # Deploying IncidentLens with Helm
 
-Helm installs, upgrades and rolls back the three services on Kubernetes. This guide assumes the local kind cluster from [kubernetes.md](kubernetes.md) exists and the images are loaded.
+Helm packages the three services as one shared chart. This guide explains the chart and Helm's commands.
+
+> **Since Milestone 3.3 the services are deployed by Argo CD, not by `helm upgrade`** ([gitops.md](gitops.md)). Argo CD renders this same chart with the same values files. Use the commands below to understand and test the chart (`helm template`, `helm lint`) or on a cluster without Argo CD. Running `helm upgrade` on the services while Argo CD manages them creates a competing Helm release, and Argo CD undoes its changes. Helm still installs the monitoring tools and Argo CD itself.
 
 ## Concepts in plain English
 

@@ -123,19 +123,9 @@ What our settings file changes (all explained in comments inside it):
 - Keeps 2 days of data without a permanent disk (lost if Prometheus restarts, which is fine locally).
 - Small CPU/memory requests to fit on a laptop. The whole cluster uses about 3 GB.
 
-### 3. Install the dashboards
+### 3. Dashboards, alert rules and services
 
-```powershell
-helm upgrade --install incidentlens-monitoring deploy/helm/incidentlens-monitoring -n monitoring --kube-context kind-incidentlens --wait
-```
-
-### 4. Deploy (or upgrade) the services
-
-The services' chart now creates a **ServiceMonitor**, which only exists once the monitoring stack is installed. So install the stack **first**:
-
-```powershell
-foreach ($s in 'orders','payments','inventory') { helm upgrade --install $s deploy/helm/incidentlens-service -f "deploy/helm/values/$s.yaml" -n incidentlens --create-namespace --kube-context kind-incidentlens --wait }
-```
+These are deployed by **Argo CD** from Git ([gitops.md](gitops.md#install-once-per-cluster)): the `incidentlens-monitoring` chart (dashboards, alert rules) and the three services. Install the stack above **first**: the charts create ServiceMonitor and PrometheusRule resources, which only exist once it is installed.
 
 ## Generate some traffic
 
@@ -230,7 +220,7 @@ The stack also ships many standard Kubernetes alert rules (e.g. a pod crash-loop
 The dashboard is stored in Git as `deploy/helm/incidentlens-monitoring/dashboards/service-overview.json`. Edits made in the Grafana UI are **not saved** back to it. To change it:
 
 1. Edit it in Grafana, then **Export → Export as JSON** (on some versions: **Share → Export**) and save it over the JSON file.
-2. Run the `helm upgrade --install incidentlens-monitoring ...` command again.
+2. Commit it in a pull request. After the merge, Argo CD deploys it and Grafana reloads the dashboard.
 
 Any `*.json` file added to that `dashboards/` folder becomes another dashboard.
 
