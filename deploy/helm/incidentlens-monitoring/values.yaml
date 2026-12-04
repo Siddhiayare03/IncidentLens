@@ -7,3 +7,8 @@ dashboards:
   labelValue: "1"
   # Grafana folder the dashboards appear in.
   folder: IncidentLens
+
+# Prometheus alert rules: rules/incidentlens-alerts.yaml becomes a PrometheusRule.
+# Prometheus picks up rules from any namespace (ruleSelectorNilUsesHelmValues: false).
+alerts:
+  enabled: true

@@ -1,7 +1,7 @@
 apiVersion: v2
 name: incidentlens-monitoring
 description: >-
-  IncidentLens monitoring content: Grafana dashboards (and, from Milestone 2.6,
-  Prometheus alert rules). Requires kube-prometheus-stack to be installed.
+  IncidentLens monitoring content: Grafana dashboards and Prometheus alert rules.
+  Requires kube-prometheus-stack to be installed.
 type: application
-version: 0.1.0
+version: 0.2.0

@@ -2,7 +2,7 @@
 
 This guide covers how IncidentLens measures the health of its services with **Prometheus**, shows it in **Grafana**, and routes alerts through **Alertmanager**. Everything runs on the local kind cluster.
 
-Logs are covered in [logging.md](logging.md) and traces in [tracing.md](tracing.md). Custom alert rules are added in Milestone 2.6.
+Logs are covered in [logging.md](logging.md), traces in [tracing.md](tracing.md), and IncidentLens' alert rules in [alerts.md](alerts.md).
 
 ## Concepts in plain English
 
@@ -67,7 +67,7 @@ kubectl --context kind-incidentlens -n incidentlens port-forward svc/orders 8001
 | `services/<service>/app/middleware.py` | Request middleware that records the metrics (and writes the access log) |
 | `deploy/helm/incidentlens-service/templates/servicemonitor.yaml` | Tells Prometheus to scrape each service |
 | `deploy/monitoring/kube-prometheus-stack-values.yaml` | Our settings for the monitoring stack |
-| `deploy/helm/incidentlens-monitoring/` | Chart that ships our Grafana dashboards (alert rules from Milestone 2.6) |
+| `deploy/helm/incidentlens-monitoring/` | Chart that ships our Grafana dashboards and alert rules ([alerts.md](alerts.md)) |
 | `deploy/helm/incidentlens-monitoring/dashboards/service-overview.json` | The "IncidentLens: Service Overview" dashboard |
 | `scripts/generate-traffic.ps1` | Sends test traffic so the dashboards have data |
 
@@ -194,6 +194,7 @@ Then go to **Dashboards → IncidentLens → IncidentLens: Service Overview**.
 | Container restarts | Did anything crash or get restarted? |
 | Memory used vs limit | How close is each container to being OOMKilled? |
 | CPU throttling | Is the container being slowed down by its CPU limit? |
+| Alerts row (top) | How many IncidentLens alerts are firing, and which ([alerts.md](alerts.md)) |
 | Orders / Payments / Stock | Business activity |
 | Logs (Loki) row | Log volume by level, latest warnings/errors, Kubernetes events ([logging.md](logging.md)) |
 | Traces (Tempo) row | Recent traces and failed requests ([tracing.md](tracing.md)) |
@@ -220,7 +221,7 @@ Try these in the **Query** page:
 
 ### Alertmanager
 
-On http://localhost:9093 you'll see one alert: **Watchdog**. It is *meant* to always fire: it proves the whole alert pipeline works. If Watchdog ever disappears, alerting itself is broken. IncidentLens' own alert rules come in Milestone 2.6.
+On http://localhost:9093 you'll see one alert: **Watchdog**. It is *meant* to always fire: it proves the whole alert pipeline works. If Watchdog ever disappears, alerting itself is broken. IncidentLens' own alerts appear here too when they fire; see [alerts.md](alerts.md).
 
 The stack also ships many standard Kubernetes alert rules (e.g. a pod crash-looping). Thanks to our settings, none of them fire on a healthy kind cluster.
 

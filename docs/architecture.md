@@ -88,7 +88,7 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - A **ServiceMonitor** (from our Helm chart) tells Prometheus to scrape each service.
 - The monitoring stack is **kube-prometheus-stack** (Prometheus Operator, Prometheus, Grafana, Alertmanager, kube-state-metrics, node-exporter) in the `monitoring` namespace, configured by `deploy/monitoring/kube-prometheus-stack-values.yaml`.
 - The Grafana admin password is a random value in a Kubernetes Secret, never stored in Git.
-- Dashboards are stored as JSON in Git and shipped by the `incidentlens-monitoring` chart. Alert rules will be added to the same chart in Milestone 2.6.
+- Dashboards are stored as JSON in Git and shipped by the `incidentlens-monitoring` chart. The same chart ships the alert rules (`rules/incidentlens-alerts.yaml`, loaded as a `PrometheusRule`, unit-tested with promtool). Alertmanager groups IncidentLens alerts by alert and service and routes them to an `incidentlens` receiver, which gets a notification target in Phase 3 (Discord) and Phase 4 (incident webhook). See [alerts.md](alerts.md).
 - See [observability.md](observability.md).
 
 ## Logging (Phase 2)

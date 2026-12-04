@@ -1,0 +1,266 @@
+# Unit tests for rules/incidentlens-alerts.yaml, run with promtool (see docs/alerts.md):
+#
+#   docker run --rm -v "${PWD}/deploy/helm/incidentlens-monitoring:/work" -w /work/tests
+#     --entrypoint promtool prom/prometheus:v3.16.0 test rules incidentlens-alerts.test.yaml
+#
+# How to read a test:
+#   input_series  fake metric data, one value per `interval` (1 minute).
+#                 '1 1 0x5' means 1, 1, then 0 repeated 5 more times (0x5 = 6 values).
+#                 '0+60x15' means start at 0 and add 60 each minute, 15 times (a counter).
+#   alert_rule_test  at eval_time, exactly these alerts must be firing (exp_alerts: [] = none).
+#                 Alerts that are still "pending" (waiting out their `for:` time) don't count.
+
+rule_files:
+  - ../rules/incidentlens-alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # ---------- IncidentLensServiceDown ----------
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="incidentlens", service="orders", pod="orders-1", job="orders"}'
+        values: '1 1 0x5'             # scrape fails from minute 2
+      - series: 'up{namespace="incidentlens", service="payments", pod="payments-1", job="payments"}'
+        values: '1x7'                 # healthy the whole time
+    alert_rule_test:
+      - eval_time: 3m                 # down for 1 minute: still pending
+        alertname: IncidentLensServiceDown
+        exp_alerts: []
+      - eval_time: 4m                 # down for 2 minutes: firing
+        alertname: IncidentLensServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: incidentlens
+              service: orders
+              pod: orders-1
+              job: orders
+            exp_annotations:
+              summary: "orders is down"
+              description: "Prometheus has not been able to scrape orders (pod orders-1) for 2 minutes."
+              runbook: "docs/alerts.md#incidentlensservicedown"
+
+  # ---------- IncidentLensNoAvailablePods ----------
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="incidentlens", deployment="payments", service="monitoring-kube-state-metrics"}'
+        values: '1 1 0x5'
+      - series: 'kube_deployment_status_replicas_available{namespace="incidentlens", deployment="orders", service="monitoring-kube-state-metrics"}'
+        values: '1x7'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IncidentLensNoAvailablePods
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: IncidentLensNoAvailablePods
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: incidentlens
+              deployment: payments
+              service: payments       # rebuilt from the deployment name, not the exporter's name
+            exp_annotations:
+              summary: "payments has no available pods"
+              description: "Deployment payments has had 0 available (ready) pods for 2 minutes. The service cannot answer any request."
+              runbook: "docs/alerts.md#incidentlensnoavailablepods"
+
+  # ---------- IncidentLensHighErrorRate: 10% errors with real traffic ----------
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="incidentlens", service="orders", method="GET", route="/orders", status="200"}'
+        values: '0+54x15'             # 54 successful requests per minute
+      - series: 'http_requests_total{namespace="incidentlens", service="orders", method="POST", route="/orders", status="500"}'
+        values: '0+6x15'              # 6 failures per minute = 10%
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: IncidentLensHighErrorRate
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: IncidentLensHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: incidentlens
+              service: orders
+            exp_annotations:
+              summary: "orders is failing 10% of requests"
+              description: "More than 5% of requests to orders returned HTTP 5xx for 5 minutes (now 10%)."
+              runbook: "docs/alerts.md#incidentlenshigherrorrate"
+
+  # ---------- IncidentLensHighErrorRate: too little traffic to alert ----------
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="incidentlens", service="payments", method="GET", route="/payments", status="200"}'
+        values: '0+1x15'              # 1 request per minute
+      - series: 'http_requests_total{namespace="incidentlens", service="payments", method="POST", route="/payments", status="500"}'
+        values: '0+1x15'              # 50% errors, but only 2 requests per minute in total
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: IncidentLensHighErrorRate
+        exp_alerts: []
+
+  # ---------- IncidentLensHighLatency ----------
+  - interval: 1m
+    input_series:
+      # Histogram: every request took between 0.5 s and 1 s.
+      - series: 'http_request_duration_seconds_bucket{namespace="incidentlens", service="orders", method="GET", route="/orders", le="0.25"}'
+        values: '0x15'
+      - series: 'http_request_duration_seconds_bucket{namespace="incidentlens", service="orders", method="GET", route="/orders", le="0.5"}'
+        values: '0x15'
+      - series: 'http_request_duration_seconds_bucket{namespace="incidentlens", service="orders", method="GET", route="/orders", le="1"}'
+        values: '0+60x15'
+      - series: 'http_request_duration_seconds_bucket{namespace="incidentlens", service="orders", method="GET", route="/orders", le="+Inf"}'
+        values: '0+60x15'
+      - series: 'http_requests_total{namespace="incidentlens", service="orders", method="GET", route="/orders", status="200"}'
+        values: '0+60x15'
+      # A fast service (all under 0.25 s) must not alert.
+      - series: 'http_request_duration_seconds_bucket{namespace="incidentlens", service="inventory", method="GET", route="/inventory", le="0.25"}'
+        values: '0+60x15'
+      - series: 'http_request_duration_seconds_bucket{namespace="incidentlens", service="inventory", method="GET", route="/inventory", le="+Inf"}'
+        values: '0+60x15'
+      - series: 'http_requests_total{namespace="incidentlens", service="inventory", method="GET", route="/inventory", status="200"}'
+        values: '0+60x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: IncidentLensHighLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: incidentlens
+              service: orders
+            exp_annotations:
+              summary: "orders is slow (P95 975ms)"
+              description: "The slowest 5% of requests to orders took longer than 500 ms for 5 minutes (P95 now 975ms)."
+              runbook: "docs/alerts.md#incidentlenshighlatency"
+
+  # ---------- IncidentLensImagePullFailure ----------
+  - interval: 1m
+    input_series:
+      # Kubernetes switches between these two reasons while it retries.
+      - series: 'kube_pod_container_status_waiting_reason{namespace="incidentlens", pod="orders-bad", container="orders", reason="ErrImagePull", service="monitoring-kube-state-metrics"}'
+        values: '1 0 1 0 1 0'
+      - series: 'kube_pod_container_status_waiting_reason{namespace="incidentlens", pod="orders-bad", container="orders", reason="ImagePullBackOff", service="monitoring-kube-state-metrics"}'
+        values: '0 1 0 1 0 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: IncidentLensImagePullFailure
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: IncidentLensImagePullFailure
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: incidentlens
+              pod: orders-bad
+              container: orders
+              service: orders
+            exp_annotations:
+              summary: "orders: container image cannot be pulled"
+              description: "Pod orders-bad has been unable to get its container image for 2 minutes (wrong image name or tag, or image not loaded into kind)."
+              runbook: "docs/alerts.md#incidentlensimagepullfailure"
+
+  # ---------- IncidentLensContainerRestarting ----------
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="incidentlens", pod="payments-1", container="payments", service="monitoring-kube-state-metrics"}'
+        values: '0x20 1 2 3 3 3'      # restarts at minutes 21, 22 and 23
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IncidentLensContainerRestarting
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: IncidentLensContainerRestarting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: incidentlens
+              pod: payments-1
+              container: payments
+              service: payments
+            exp_annotations:
+              summary: "payments keeps restarting"
+              description: "Container payments in pod payments-1 restarted 3 times in the last 15 minutes."
+              runbook: "docs/alerts.md#incidentlenscontainerrestarting"
+
+  # ---------- IncidentLensOOMKilled ----------
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_last_terminated_reason{namespace="incidentlens", pod="orders-1", container="orders", reason="OOMKilled", service="monitoring-kube-state-metrics"}'
+        values: '0x10 1x15'           # killed for memory at minute 11
+      - series: 'kube_pod_container_status_restarts_total{namespace="incidentlens", pod="orders-1", container="orders", service="monitoring-kube-state-metrics"}'
+        values: '0x10 1x15'           # ... and restarted
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: IncidentLensOOMKilled
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: IncidentLensOOMKilled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: incidentlens
+              pod: orders-1
+              container: orders
+              service: orders
+            exp_annotations:
+              summary: "orders was killed for using too much memory"
+              description: "Container orders in pod orders-1 went over its memory limit and was OOMKilled."
+              runbook: "docs/alerts.md#incidentlensoomkilled"
+      - eval_time: 25m                # no restart in the last 10 minutes: resolved
+        alertname: IncidentLensOOMKilled
+        exp_alerts: []
+
+  # ---------- IncidentLensMemoryNearLimit ----------
+  - interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="incidentlens", pod="orders-1", container="orders", service="monitoring-kube-prometheus-kubelet"}'
+        values: '127506842x10'        # 95% of 128 MiB
+      - series: 'kube_pod_container_resource_limits{namespace="incidentlens", pod="orders-1", container="orders", resource="memory", unit="byte", service="monitoring-kube-state-metrics"}'
+        values: '134217728x10'        # limit 128 MiB
+      - series: 'container_memory_working_set_bytes{namespace="incidentlens", pod="inventory-1", container="inventory", service="monitoring-kube-prometheus-kubelet"}'
+        values: '67108864x10'         # 50%: fine
+      - series: 'kube_pod_container_resource_limits{namespace="incidentlens", pod="inventory-1", container="inventory", resource="memory", unit="byte", service="monitoring-kube-state-metrics"}'
+        values: '134217728x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: IncidentLensMemoryNearLimit
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: IncidentLensMemoryNearLimit
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: incidentlens
+              pod: orders-1
+              container: orders
+              service: orders
+            exp_annotations:
+              summary: "orders memory at 95% of its limit"
+              description: "Container orders in pod orders-1 has used more than 90% of its memory limit for 5 minutes. At 100% it is OOMKilled."
+              runbook: "docs/alerts.md#incidentlensmemorynearlimit"
+
+  # ---------- IncidentLensCPUThrottling ----------
+  - interval: 1m
+    input_series:
+      - series: 'container_cpu_cfs_throttled_periods_total{namespace="incidentlens", pod="orders-1", container="orders", service="monitoring-kube-prometheus-kubelet"}'
+        values: '0+30x20'             # 30 of every 50 periods throttled = 60%
+      - series: 'container_cpu_cfs_periods_total{namespace="incidentlens", pod="orders-1", container="orders", service="monitoring-kube-prometheus-kubelet"}'
+        values: '0+50x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: IncidentLensCPUThrottling
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: IncidentLensCPUThrottling
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: incidentlens
+              pod: orders-1
+              container: orders
+              service: orders
+            exp_annotations:
+              summary: "orders is CPU-throttled 60% of the time"
+              description: "Container orders in pod orders-1 wanted more CPU than its limit in more than half of the time periods for 10 minutes. Requests get slower."
+              runbook: "docs/alerts.md#incidentlenscputhrottling"

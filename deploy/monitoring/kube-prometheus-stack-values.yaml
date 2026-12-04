@@ -50,6 +50,30 @@ prometheus:
 # ---------- Alertmanager ----------
 # Receives alerts from Prometheus. Notification channels (Discord) come in Phase 3.
 alertmanager:
+  # Routing: which alerts go to which receiver, and how they are grouped.
+  # (Helm replaces whole lists, so `routes` and `receivers` repeat the chart's defaults.)
+  config:
+    route:
+      receiver: "null"
+      group_by: ["namespace"]
+      routes:
+        # Watchdog always fires on purpose (proves alerting works): send it nowhere.
+        - receiver: "null"
+          matchers:
+            - alertname = "Watchdog"
+        # IncidentLens alerts (deploy/helm/incidentlens-monitoring/rules/).
+        # One notification group per alert per service, e.g. "IncidentLensHighErrorRate / orders".
+        - receiver: "incidentlens"
+          matchers:
+            - namespace = "incidentlens"
+          group_by: ["alertname", "service"]
+          group_wait: 30s       # wait for related alerts before the first notification
+          group_interval: 5m    # how often to send updates for a group
+          repeat_interval: 4h   # re-send while still firing
+    receivers:
+      - name: "null"
+      # No notification target yet: Phase 3 adds Discord, Phase 4 the incident webhook.
+      - name: "incidentlens"
   alertmanagerSpec:
     resources:
       requests:

@@ -5,7 +5,7 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
 > **Current status: Phase 2, Kubernetes and Observability (in progress).**
-> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki and every request traced with OpenTelemetry into Tempo. Alert rules, CI/CD and AI come next.
+> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki and every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. CI/CD, incident management and AI come next.
 
 ## Services
 
@@ -30,13 +30,14 @@ IncidentLens/
 │   ├── kubernetes.md         Step-by-step local Kubernetes guide
 │   ├── helm.md               Helm: install, upgrade, rollback
 │   ├── observability.md      Prometheus, Grafana, Alertmanager
+│   ├── alerts.md             Alert rules, tests and runbooks
 │   ├── logging.md            Structured logs, Loki, Alloy, LogQL
 │   └── tracing.md            OpenTelemetry traces, Tempo, TraceQL
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
 │   ├── helm/
 │   │   ├── incidentlens-service/     Shared Helm chart (Deployment, Service, ServiceMonitor)
-│   │   ├── incidentlens-monitoring/  Grafana dashboards
+│   │   ├── incidentlens-monitoring/  Grafana dashboards and Prometheus alert rules (with promtool tests)
 │   │   └── values/                   Per-service settings (image, port)
 │   └── monitoring/
 │       ├── kube-prometheus-stack-values.yaml  Our settings for the monitoring stack
@@ -211,7 +212,7 @@ The `foreach` line runs the same `helm` command once per service. [docs/helm.md]
 
 ## 6. Monitoring
 
-Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Alertmanager receives alerts.
+Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Nine alert rules (service down, error rate, latency, OOM, bad image...) fire into Alertmanager; see **[docs/alerts.md](docs/alerts.md)** for each alert's runbook and how to test them.
 
 ```powershell
 .\scripts\generate-traffic.ps1          # send test traffic
@@ -267,7 +268,7 @@ Settings are checked when the service starts: an invalid value stops the service
 ## Roadmap
 
 1. Local Application Foundation ✅
-2. **Kubernetes and Observability** (current: local cluster, Helm, Prometheus, Grafana, Loki and tracing done; alert rules next)
+2. **Kubernetes and Observability** (local cluster, Helm, Prometheus, Grafana, Loki, tracing and alert rules done)
 3. CI/CD and GitOps
 4. SRE and Incident Management
 5. AI Investigation Engine

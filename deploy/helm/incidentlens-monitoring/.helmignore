@@ -1,0 +1,2 @@
+# Not part of the installed chart: promtool unit tests for the alert rules.
+tests/

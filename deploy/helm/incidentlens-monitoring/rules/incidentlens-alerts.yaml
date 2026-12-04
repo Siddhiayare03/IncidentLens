@@ -1,0 +1,167 @@
+# IncidentLens alert rules (plain Prometheus rule format).
+#
+# - Loaded into Prometheus by templates/prometheusrule.yaml (as a PrometheusRule).
+# - Unit-tested with promtool: tests/incidentlens-alerts.test.yaml (see docs/alerts.md).
+# - Each alert's meaning and first checks are in docs/alerts.md (its "runbook").
+#
+# Every alert keeps the labels `namespace` and `service`, so Alertmanager (and later the
+# incident webhook) knows which service is affected. Kubernetes metrics from
+# kube-state-metrics / cAdvisor carry service="<the exporter>", so those rules aggregate
+# by container or deployment and copy that name into `service` with label_replace.
+#
+# Severity:  critical = act now (users are affected)   warning = look today
+
+groups:
+  # ---------- Symptoms users feel ----------
+  - name: incidentlens.availability
+    rules:
+      - alert: IncidentLensServiceDown
+        # up = 1 when Prometheus could scrape the target, 0 when the scrape failed.
+        expr: up{namespace="incidentlens"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }} is down"
+          description: "Prometheus has not been able to scrape {{ $labels.service }} (pod {{ $labels.pod }}) for 2 minutes."
+          runbook: "docs/alerts.md#incidentlensservicedown"
+
+      - alert: IncidentLensNoAvailablePods
+        # Also fires if someone scales a service to 0, on purpose or by mistake:
+        # silence it in Alertmanager when it is intentional.
+        expr: |
+          label_replace(
+            max by (namespace, deployment) (kube_deployment_status_replicas_available{namespace="incidentlens"}) == 0,
+            "service", "$1", "deployment", "(.*)"
+          )
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }} has no available pods"
+          description: "Deployment {{ $labels.deployment }} has had 0 available (ready) pods for 2 minutes. The service cannot answer any request."
+          runbook: "docs/alerts.md#incidentlensnoavailablepods"
+
+      - alert: IncidentLensHighErrorRate
+        # 5xx share of all requests over 5 minutes, only when there is real traffic
+        # (> 0.05 requests/second, about 3 per minute), so 1 failure out of 2 requests doesn't page anyone.
+        expr: |
+          (
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens", status=~"5.."}[5m]))
+            /
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[5m]))
+          ) > 0.05
+          and
+          sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }} is failing {{ $value | humanizePercentage }} of requests"
+          description: "More than 5% of requests to {{ $labels.service }} returned HTTP 5xx for 5 minutes (now {{ $value | humanizePercentage }})."
+          runbook: "docs/alerts.md#incidentlenshigherrorrate"
+
+      - alert: IncidentLensHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (namespace, service, le) (rate(http_request_duration_seconds_bucket{namespace="incidentlens"}[5m]))
+          ) > 0.5
+          and
+          sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} is slow (P95 {{ $value | humanizeDuration }})"
+          description: "The slowest 5% of requests to {{ $labels.service }} took longer than 500 ms for 5 minutes (P95 now {{ $value | humanizeDuration }})."
+          runbook: "docs/alerts.md#incidentlenshighlatency"
+
+  # ---------- Causes inside Kubernetes ----------
+  - name: incidentlens.kubernetes
+    rules:
+      - alert: IncidentLensImagePullFailure
+        # The reason flips between ErrImagePull and ImagePullBackOff; max by (...) without
+        # `reason` keeps ONE steady series, so the 2-minute `for` timer isn't reset by each flip.
+        expr: |
+          label_replace(
+            max by (namespace, pod, container) (
+              kube_pod_container_status_waiting_reason{namespace="incidentlens", reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName"}
+            ) == 1,
+            "service", "$1", "container", "(.*)"
+          )
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }}: container image cannot be pulled"
+          description: "Pod {{ $labels.pod }} has been unable to get its container image for 2 minutes (wrong image name or tag, or image not loaded into kind)."
+          runbook: "docs/alerts.md#incidentlensimagepullfailure"
+
+      - alert: IncidentLensContainerRestarting
+        expr: |
+          label_replace(
+            max by (namespace, pod, container) (
+              increase(kube_pod_container_status_restarts_total{namespace="incidentlens"}[15m])
+            ) > 2,
+            "service", "$1", "container", "(.*)"
+          )
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} keeps restarting"
+          description: "Container {{ $labels.container }} in pod {{ $labels.pod }} restarted {{ $value | printf \"%.0f\" }} times in the last 15 minutes."
+          runbook: "docs/alerts.md#incidentlenscontainerrestarting"
+
+      - alert: IncidentLensOOMKilled
+        # The last exit was "out of memory" AND the container restarted in the last 10 minutes.
+        expr: |
+          label_replace(
+            max by (namespace, pod, container) (
+              kube_pod_container_status_last_terminated_reason{namespace="incidentlens", reason="OOMKilled"}
+            ) == 1
+            and on (namespace, pod, container)
+            max by (namespace, pod, container) (
+              increase(kube_pod_container_status_restarts_total{namespace="incidentlens"}[10m])
+            ) > 0,
+            "service", "$1", "container", "(.*)"
+          )
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} was killed for using too much memory"
+          description: "Container {{ $labels.container }} in pod {{ $labels.pod }} went over its memory limit and was OOMKilled."
+          runbook: "docs/alerts.md#incidentlensoomkilled"
+
+      - alert: IncidentLensMemoryNearLimit
+        expr: |
+          label_replace(
+            max by (namespace, pod, container) (container_memory_working_set_bytes{namespace="incidentlens", container!=""})
+            /
+            max by (namespace, pod, container) (kube_pod_container_resource_limits{namespace="incidentlens", resource="memory"})
+            > 0.9,
+            "service", "$1", "container", "(.*)"
+          )
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} memory at {{ $value | humanizePercentage }} of its limit"
+          description: "Container {{ $labels.container }} in pod {{ $labels.pod }} has used more than 90% of its memory limit for 5 minutes. At 100% it is OOMKilled."
+          runbook: "docs/alerts.md#incidentlensmemorynearlimit"
+
+      - alert: IncidentLensCPUThrottling
+        expr: |
+          label_replace(
+            sum by (namespace, pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="incidentlens", container!=""}[5m]))
+            /
+            sum by (namespace, pod, container) (rate(container_cpu_cfs_periods_total{namespace="incidentlens", container!=""}[5m]))
+            > 0.5,
+            "service", "$1", "container", "(.*)"
+          )
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} is CPU-throttled {{ $value | humanizePercentage }} of the time"
+          description: "Container {{ $labels.container }} in pod {{ $labels.pod }} wanted more CPU than its limit in more than half of the time periods for 10 minutes. Requests get slower."
+          runbook: "docs/alerts.md#incidentlenscputhrottling"

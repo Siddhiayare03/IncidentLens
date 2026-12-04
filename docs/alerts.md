@@ -1,0 +1,230 @@
+# Alerts: Prometheus rules and Alertmanager
+
+This guide covers the IncidentLens **alert rules**: what each alert means, how they are tested, and what to check first when one fires (a short **runbook** per alert).
+
+Alerts are step 1–2 of the incident lifecycle (detection and alert generation). Later phases build on them: Phase 3 sends them to Discord, Phase 4 turns each alert into an incident record, and Phase 5's AI investigation starts from one.
+
+## Concepts in plain English
+
+| Term | Meaning |
+|---|---|
+| **Alert rule** | A PromQL question Prometheus asks every 30 seconds, e.g. "is any service failing more than 5% of requests?" Every result row becomes one alert |
+| **`for:`** | How long the answer must stay "yes" before the alert fires. Filters out short blips |
+| **Pending / Firing / Resolved** | Pending = condition true but `for:` not over yet. Firing = sent to Alertmanager. Resolved = the condition went away |
+| **Labels** | Identify the alert: `alertname`, `service`, `severity`, `pod`... Used for routing and grouping |
+| **Annotations** | Human text: `summary`, `description`, `runbook`. `{{ $labels.service }}` and `{{ $value }}` are filled in |
+| **Severity** | `critical` = users are affected, act now. `warning` = something is wrong or getting close, look today |
+| **Alertmanager** | Receives firing alerts, **groups** related ones, **routes** them to receivers (Discord, a webhook...), and lets you **silence** them |
+| **Runbook** | Short instructions: what the alert means and what to check first |
+| **MTTD** | Mean Time To Detect: how long from a problem starting until an alert fires |
+
+## How it fits together
+
+```
+ metrics (services, kube-state-metrics, cAdvisor)
+        │ scraped every 30 s
+        ▼
+ Prometheus ── evaluates rules/incidentlens-alerts.yaml every 30 s ──► pending ──(for: elapsed)──► firing
+                                                                                                    │
+                                                                                                    ▼
+ Alertmanager: route namespace="incidentlens" ──► group by alertname + service ──► receiver "incidentlens"
+                                                                                    (no target yet: Discord in Phase 3,
+                                                                                     incident webhook in Phase 4)
+ Grafana: "Alerts" row at the top of the Service Overview dashboard
+```
+
+## The alerts
+
+All alerts only look at namespace `incidentlens` and carry a `service` label naming the affected service.
+
+| Alert | Fires when | For | Severity | Chaos scenario |
+|---|---|---|---|---|
+| [IncidentLensServiceDown](#incidentlensservicedown) | Prometheus can't scrape a service (`up == 0`) | 2m | critical | crash, bad config |
+| [IncidentLensNoAvailablePods](#incidentlensnoavailablepods) | A Deployment has 0 available pods | 2m | critical | bad config, crash loop |
+| [IncidentLensHighErrorRate](#incidentlenshigherrorrate) | > 5% of requests return 5xx (with > ~3 requests/min) | 5m | critical | DB connection exhaustion |
+| [IncidentLensHighLatency](#incidentlenshighlatency) | P95 latency > 500 ms (with > ~3 requests/min) | 5m | warning | latency injection |
+| [IncidentLensImagePullFailure](#incidentlensimagepullfailure) | Container stuck in `ErrImagePull` / `ImagePullBackOff` | 2m | critical | bad container image |
+| [IncidentLensContainerRestarting](#incidentlenscontainerrestarting) | More than 2 restarts in 15 minutes | – | warning | crash loop |
+| [IncidentLensOOMKilled](#incidentlensoomkilled) | Last exit was `OOMKilled` and it restarted in the last 10 minutes | – | warning | OOM |
+| [IncidentLensMemoryNearLimit](#incidentlensmemorynearlimit) | Memory > 90% of the limit | 5m | warning | OOM (early warning) |
+| [IncidentLensCPUThrottling](#incidentlenscputhrottling) | Throttled in > 50% of CPU periods | 10m | warning | CPU throttling |
+
+Design notes:
+
+- **Symptoms first.** The first four describe what users feel (down, errors, slow). The others point at a cause inside Kubernetes, which shortens the investigation.
+- **Minimum traffic.** The error and latency alerts need more than 0.05 requests/second; otherwise 1 failure out of 2 requests would be "50% errors".
+- **A correct `service` label.** Kubernetes metrics (from kube-state-metrics and cAdvisor) carry `service="<the exporter>"`, which is misleading. The rules aggregate by `container` or `deployment` and copy that name into `service` with `label_replace`.
+- **`ErrImagePull` ↔ `ImagePullBackOff`.** Kubernetes switches between the two while retrying. The rule ignores the `reason` so the alert stays one steady series and its `for:` timer isn't restarted at every switch.
+- kube-prometheus-stack also ships general alerts (`KubePodCrashLooping`, `KubeContainerWaiting`...) that can fire for the same problem later. They stay on; ours are faster, service-aware and have runbooks.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `deploy/helm/incidentlens-monitoring/rules/incidentlens-alerts.yaml` | The rules, in plain Prometheus format |
+| `deploy/helm/incidentlens-monitoring/templates/prometheusrule.yaml` | Wraps the rules in a `PrometheusRule`; the Prometheus Operator loads it automatically |
+| `deploy/helm/incidentlens-monitoring/tests/incidentlens-alerts.test.yaml` | promtool unit tests (fake data in, expected alerts out) |
+| `deploy/monitoring/kube-prometheus-stack-values.yaml` | Alertmanager routing (`alertmanager.config`) |
+
+The template reads the rules file as plain data, so Helm leaves the `{{ $labels.service }}` placeholders alone for Prometheus, and promtool can test the same file directly.
+
+## Test the rules (promtool)
+
+`promtool` comes inside the official Prometheus image, so nothing needs installing. From the `IncidentLens` folder (Docker Desktop running):
+
+```powershell
+docker run --rm -v "${PWD}/deploy/helm/incidentlens-monitoring:/work" -w /work/tests --entrypoint promtool prom/prometheus:v3.16.0 check rules ../rules/incidentlens-alerts.yaml
+docker run --rm -v "${PWD}/deploy/helm/incidentlens-monitoring:/work" -w /work/tests --entrypoint promtool prom/prometheus:v3.16.0 test rules incidentlens-alerts.test.yaml
+```
+
+- `-v ...:/work` shares the chart folder with the container; `--entrypoint promtool` runs promtool instead of Prometheus.
+- `check rules` checks the syntax and PromQL. `test rules` runs the unit tests.
+
+Expected output:
+
+```
+Checking ../rules/incidentlens-alerts.yaml
+  SUCCESS: 9 rules found
+
+Processing test file: incidentlens-alerts.test.yaml
+  SUCCESS
+```
+
+Each test feeds made-up metric values (e.g. `'1 1 0x5'`: 1, 1, then six 0s, one per minute) and checks which alerts are firing at given times, including their labels and messages, and that healthy data doesn't alert. A failing test prints the expected and the actual alerts side by side.
+
+**Change a rule → run the tests.** They will run automatically in CI in Phase 3.
+
+## Install
+
+```powershell
+# Rules + dashboard
+helm upgrade --install incidentlens-monitoring deploy/helm/incidentlens-monitoring -n monitoring --kube-context kind-incidentlens --wait
+# Alertmanager routing
+helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version 94.4.1 -n monitoring -f deploy/monitoring/kube-prometheus-stack-values.yaml --kube-context kind-incidentlens --wait --timeout 10m
+```
+
+Prometheus and Alertmanager reload their configuration within about a minute, without restarting.
+
+### Check it worked
+
+```powershell
+kubectl --context kind-incidentlens -n monitoring get prometheusrule incidentlens-monitoring-alerts
+```
+
+Then, with the Prometheus port-forward running ([observability.md](observability.md#open-the-tools)), open http://localhost:9090/alerts. The groups `incidentlens.availability` and `incidentlens.kubernetes` list 9 rules, all green (**Inactive**) on a healthy cluster.
+
+## See alerts
+
+| Where | What you see |
+|---|---|
+| Grafana → Service Overview → **Alerts** row | Number of IncidentLens alerts firing now, and which ones (service, severity, pod) |
+| Prometheus → http://localhost:9090/alerts | Every rule with its state: Inactive / Pending / Firing |
+| Alertmanager → http://localhost:9093 | Firing alerts, grouped; silences |
+
+## Try it: two safe live tests
+
+Both only touch the local kind cluster and are undone in a minute. Measured on 2026-12-04:
+
+| Test | Alert | Time to fire (MTTD) | Resolved after the fix |
+|---|---|---|---|
+| Bad image tag on orders | IncidentLensImagePullFailure | 3 min 15 s | ~1 min |
+| Payments scaled to 0 | IncidentLensNoAvailablePods | ~3 min | ~50 s |
+
+Time to fire = up to ~1 minute until the new state shows up in the metrics (30 s scrape + 30 s rule evaluation) **plus** the 2-minute `for:`.
+
+### Test 1: bad container image
+
+```powershell
+helm upgrade orders deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml --set image.tag=does-not-exist -n incidentlens --kube-context kind-incidentlens
+kubectl --context kind-incidentlens -n incidentlens get pods
+```
+
+A new orders pod shows `ErrImagePull` / `ImagePullBackOff`. **The old pod keeps serving**: Kubernetes only removes it once the new pod is ready (a *rolling update*), so users aren't affected, but the deployment is stuck. After ~3 minutes, `IncidentLensImagePullFailure` fires. Undo:
+
+```powershell
+helm rollback orders -n incidentlens --kube-context kind-incidentlens --wait
+```
+
+### Test 2: no pods
+
+```powershell
+kubectl --context kind-incidentlens -n incidentlens scale deployment payments --replicas=0
+```
+
+After ~3 minutes, `IncidentLensNoAvailablePods` fires. `IncidentLensServiceDown` does **not**: with no pod there is nothing to scrape, so payments' `up` metric disappears instead of becoming 0. That is why both alerts exist. Undo:
+
+```powershell
+kubectl --context kind-incidentlens -n incidentlens scale deployment payments --replicas=1
+```
+
+## Silence an alert
+
+During planned work (or a test), silence an alert so it doesn't notify anyone: Alertmanager http://localhost:9093 → **New Silence** → matcher e.g. `alertname="IncidentLensNoAvailablePods"`, `service="payments"` → duration → **Create**. The alert still shows in Prometheus; Alertmanager just doesn't send it. Silences expire by themselves.
+
+## Runbooks
+
+General first steps for any alert:
+
+```powershell
+kubectl --context kind-incidentlens -n incidentlens get pods
+kubectl --context kind-incidentlens -n incidentlens describe pod <pod>      # "Events" at the bottom
+kubectl --context kind-incidentlens -n incidentlens logs <pod> --previous   # logs of the crashed container
+```
+
+In Grafana: the Service Overview dashboard, the **Kubernetes events** panel, and **Explore → Loki** with `{namespace="incidentlens", app="<service>"}`.
+
+### IncidentLensServiceDown
+- **Means:** Prometheus can't read the service's `/metrics`. Usually the service is not answering at all.
+- **Likely causes:** the process hangs or crashed, the pod is restarting, a bad configuration change.
+- **Check:** `get pods` (Running? restarts?), `logs <pod>`, and whether `/health` answers: `kubectl --context kind-incidentlens -n incidentlens port-forward svc/<service> 8001:<port>` then `Invoke-RestMethod http://localhost:8001/health`.
+
+### IncidentLensNoAvailablePods
+- **Means:** the Deployment has no ready pod: every request to the service fails.
+- **Likely causes:** scaled to 0, every pod crash-looping, readiness probe failing, image can't be pulled.
+- **Check:** `kubectl ... get deploy <service>` (READY 0/N?), then `describe pod` for the reason. If it was scaled to 0 on purpose, silence the alert.
+
+### IncidentLensHighErrorRate
+- **Means:** more than 5% of requests end with HTTP 5xx (the service's own fault).
+- **Likely causes:** a dependency failing (e.g. the database, from Phase 4), a bug in a new version, resources running out.
+- **Check:** dashboard **Responses by status code** (which route?), Loki `{namespace="incidentlens", app="<service>"} | json | level="ERROR"` (look at `exception`), Tempo `{ resource.service.name = "<service>" && span.http.status_code >= 500 }`. Was there a recent deployment? `helm history <service> -n incidentlens --kube-context kind-incidentlens`.
+
+### IncidentLensHighLatency
+- **Means:** the slowest 5% of requests take more than 500 ms.
+- **Likely causes:** CPU throttling, a slow dependency, too much load, injected latency (chaos test).
+- **Check:** dashboard **P95 / P99 latency** and **CPU throttling** panels; Tempo `{ resource.service.name = "<service>" && duration > 500ms }` and open a slow trace to see which step took the time.
+
+### IncidentLensImagePullFailure
+- **Means:** Kubernetes can't get the container image, so the new pod never starts.
+- **Likely causes:** wrong image tag in the values file, image not loaded into kind (`kind load docker-image ...`), typo in the image name.
+- **Check:** `describe pod <pod>` (the event says which image failed). Fix the tag or load the image, or `helm rollback <service>`.
+
+### IncidentLensContainerRestarting
+- **Means:** the container keeps exiting and Kubernetes keeps restarting it (often `CrashLoopBackOff`).
+- **Likely causes:** invalid configuration (the service stops at startup with a validation error), failing liveness probe, out of memory.
+- **Check:** `logs <pod> --previous` (why the last run stopped), `describe pod` (Last State: reason and exit code).
+
+### IncidentLensOOMKilled
+- **Means:** the container used more memory than its limit and was killed (exit code 137).
+- **Likely causes:** a memory leak, a spike in work, a limit that is too low (`resources.limits.memory` in the chart, 128Mi).
+- **Check:** dashboard **Memory used vs limit**; `describe pod` shows `Last State: Terminated, Reason: OOMKilled`. Raise the limit only if normal use really needs it.
+
+### IncidentLensMemoryNearLimit
+- **Means:** memory has been above 90% of the limit for 5 minutes; an OOMKill may be coming.
+- **Check:** is memory growing steadily (leak) or flat (limit too tight)? Dashboard **Memory used vs limit** over a longer time range.
+
+### IncidentLensCPUThrottling
+- **Means:** the container wanted more CPU than its limit (250m) in more than half of the time periods, for 10 minutes. Requests get slower.
+- **Likely causes:** more load, an expensive code path, a CPU limit that is too low.
+- **Check:** dashboard **CPU throttling** and **P95 latency** (is it hurting users?), **Request rate** (more traffic?).
+
+## Troubleshooting
+
+| Problem | Cause | Fix |
+|---|---|---|
+| Rules don't appear in Prometheus → Alerts | Not reloaded yet, or the PrometheusRule is missing | Wait ~1 minute; `kubectl ... -n monitoring get prometheusrule`; re-run the install |
+| A rule shows health **err** | PromQL error | The rule's `lastError` (Prometheus → Alerts, expand the rule) says why; run `promtool check rules` |
+| Alert stuck in **Pending** | Its `for:` time hasn't passed, or the condition flips on and off | Wait; check the expression on the **Query** page |
+| Alert fires in Prometheus but not in Alertmanager | Not sent yet (`group_wait` 30 s), or silenced | Wait 30 s; check **Silences** in Alertmanager |
+| `promtool test rules` FAILED | A rule changed and a test no longer matches (or a real mistake) | Read the `exp:` / `got:` lines; fix the rule or update the test on purpose |
+| `docker: invalid reference format` when running promtool | The `${PWD}` path wasn't expanded (not PowerShell?) | Run it in PowerShell from the `IncidentLens` folder |
+| Nobody is notified | Expected: the `incidentlens` receiver has no target yet | Discord comes in Phase 3 |
