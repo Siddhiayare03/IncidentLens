@@ -1,0 +1,26 @@
+# AppProject: the security fence around IncidentLens applications.
+# Applied once by hand (docs/gitops.md, "Bootstrap").
+#
+# Applications in this project may only:
+#   - use this repository as their source,
+#   - deploy into the incidentlens and monitoring namespaces (and argocd, for the
+#     root app that creates the other Applications),
+#   - create namespaced resources: no cluster-wide resources (ClusterRoles, CRDs, Namespaces...).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: incidentlens
+  namespace: argocd
+spec:
+  description: IncidentLens services and monitoring content
+  sourceRepos:
+    - https://github.com/Siddhiayare03/IncidentLens.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: incidentlens
+    - server: https://kubernetes.default.svc
+      namespace: monitoring
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+  # Empty list = no cluster-scoped resources allowed.
+  clusterResourceWhitelist: []

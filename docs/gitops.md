@@ -1,0 +1,198 @@
+# GitOps: Argo CD
+
+This guide covers how IncidentLens is deployed with **GitOps**: Git holds the desired state of the cluster, and **Argo CD**, running inside the cluster, makes the cluster match it.
+
+> **The rule from now on:** to change what runs in the cluster, change Git (through a pull request). Don't use `helm upgrade` or `kubectl edit` on the services or on `incidentlens-monitoring`: Argo CD undoes manual changes within seconds.
+
+## Concepts in plain English
+
+| Term | Meaning |
+|---|---|
+| **GitOps** | Git is the single source of truth for what runs. Deploying = committing; rolling back = reverting a commit; the history is `git log` |
+| **Argo CD** | A program inside the cluster that reads the repository, renders our Helm charts (like `helm template`) and applies the result |
+| **Application** | An Argo CD object: "take *this path* of *this repo* and deploy it into *this namespace*". One per service, plus one for the monitoring chart |
+| **App of apps** | One Application (`incidentlens-root`) whose only job is to create the other Applications from `deploy/argocd/apps/` |
+| **AppProject** | A fence around a group of Applications: which repos, namespaces and resource types they may use |
+| **Sync** | Making the cluster match Git. **Synced** = they match; **OutOfSync** = they differ |
+| **Health** | Whether the deployed things work: **Healthy**, **Progressing** (e.g. a rollout in progress), **Degraded** (e.g. a pod can't start), **Missing** |
+| **Self-heal** | Argo CD undoes changes made directly in the cluster (*drift*) |
+| **Prune** | Things removed from Git are removed from the cluster |
+| **Pull model** | Argo CD *pulls* from GitHub. GitHub never needs access to the cluster, and kind (which GitHub can't reach) works |
+
+## How the loop works
+
+```
+ 1. You merge a pull request into main
+ 2. CI: tests ✔ ─► build, scan, push images ghcr.io/.../incidentlens-<service>:sha-abc1234
+ 3. CI "Deploy" job: commits  tag: "sha-abc1234"  into deploy/helm/values/{orders,payments,inventory}.yaml
+                    (as github-actions[bot]: "Deploy sha-abc1234 [orders, payments, inventory]")
+ 4. Argo CD (checks GitHub every 2–3 minutes) sees the new commit
+ 5. Argo CD renders deploy/helm/incidentlens-service with each values file ─► Deployment image changed
+ 6. Kubernetes rolling update: new pod pulls sha-abc1234 from GHCR, becomes ready, old pod is removed
+```
+
+Measured on the first real run: see [the end of this page](#measured).
+
+- The bot's commit is pushed with GitHub's automatic token, and GitHub never starts CI for such a push, so it can't loop.
+- After every merge `main` gets one extra commit from the bot: **always `git pull` before starting new work**.
+- Every merge to `main` is deployed (the kind cluster acts as a "dev" environment that follows `main`). Release tags (`v0.5.0`) still publish versioned images for later environments.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `deploy/argocd/argocd-values.yaml` | Our settings for installing Argo CD (small, no SSO, HTTP behind port-forward) |
+| `deploy/argocd/project.yaml` | AppProject `incidentlens`: only this repo; only namespaces `incidentlens`, `monitoring` (and `argocd` for the root app); no cluster-wide resources |
+| `deploy/argocd/root-app.yaml` | The app of apps (`incidentlens-root`), watching `deploy/argocd/apps/` |
+| `deploy/argocd/apps/{orders,payments,inventory}.yaml` | One Application per service: chart `deploy/helm/incidentlens-service` + `deploy/helm/values/<service>.yaml` |
+| `deploy/argocd/apps/incidentlens-monitoring.yaml` | Dashboards and alert rules chart, into `monitoring` |
+| `deploy/argocd/pause-sync.yaml` | Patch used to [pause one app](#pause-an-app-drills-incidents) |
+| `.github/workflows/ci.yaml` (job `deploy`) | Writes the new image tag into Git after each merge |
+
+**What Argo CD manages:** the 3 services and `incidentlens-monitoring`. **What stays on Helm:** the monitoring tools themselves (kube-prometheus-stack, Loki, Alloy, Tempo) and Argo CD. Those are third-party, change rarely, and are installed once ([observability.md](observability.md), [logging.md](logging.md), [tracing.md](tracing.md)).
+
+## Install (once per cluster)
+
+Run from the `IncidentLens` folder.
+
+### 1. Argo CD
+
+```powershell
+helm upgrade --install argocd oci://ghcr.io/argoproj/argo-helm/argo-cd --version 10.20.4 -n argocd --create-namespace -f deploy/argocd/argocd-values.yaml --kube-context kind-incidentlens --wait --timeout 10m
+kubectl --context kind-incidentlens -n argocd get pods
+```
+
+Expected: 5 pods `Running` (`application-controller`, `applicationset-controller`, `redis`, `repo-server`, `server`) plus a `redis-secret-init` pod `Completed`. Argo CD uses about 350–450 MB.
+
+### 2. Bootstrap: the project and the root app
+
+```powershell
+kubectl --context kind-incidentlens apply -f deploy/argocd/project.yaml -f deploy/argocd/root-app.yaml
+kubectl --context kind-incidentlens -n argocd get applications
+```
+
+That is the only manual step. The root app creates the other four Applications from Git, and they deploy everything. After about a minute:
+
+```
+NAME                      SYNC STATUS   HEALTH STATUS
+incidentlens-monitoring   Synced        Healthy
+incidentlens-root         Synced        Healthy
+inventory                 Synced        Healthy
+orders                    Synced        Healthy
+payments                  Synced        Healthy
+```
+
+On a brand-new cluster, install the monitoring stack first ([observability.md](observability.md)): our charts create ServiceMonitor and PrometheusRule resources, which only exist once it's installed.
+
+### Taking over from Helm (done once, in Milestone 3.3)
+
+The services had been installed with `helm upgrade`. Argo CD renders the charts exactly as Helm did, so it **adopted** the running resources without restarting a single pod (same pod names and start times before and after). Helm's leftover records (`sh.helm.release.v1.*` Secrets) were then deleted with `kubectl delete secret -l owner=helm,name=<release>`. **Not** `helm uninstall`, which would have deleted the running services.
+
+## Open the Argo CD UI
+
+```powershell
+kubectl --context kind-incidentlens -n argocd port-forward svc/argocd-server 8080:80
+```
+
+Open http://localhost:8080. Username `admin`; password:
+
+```powershell
+$s = kubectl --context kind-incidentlens -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}'
+[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s))
+```
+
+The password is generated by Argo CD and stored only in the cluster. You can change it under **User Info → Update Password**; afterwards delete the initial secret: `kubectl --context kind-incidentlens -n argocd delete secret argocd-initial-admin-secret`.
+
+What you see: one tile per Application with its sync and health status. Click one for a tree of everything it deployed (Deployment → ReplicaSet → Pod, Service, ServiceMonitor). **History and Rollback** lists every deployed Git commit. **Diff** shows exactly how the cluster differs from Git.
+
+The UI is served over plain HTTP because it is only reachable through the port-forward on your own PC. A real installation would put HTTPS in front of it.
+
+## Everyday operations
+
+### Deploy a change
+Merge a pull request. That's it. Follow it with:
+
+```powershell
+gh run watch                                                     # CI, ending with the Deploy job
+git pull                                                         # get the bot's deploy commit
+kubectl --context kind-incidentlens -n argocd get applications  # OutOfSync → Synced, Progressing → Healthy
+kubectl --context kind-incidentlens -n incidentlens get pods -o custom-columns='POD:.metadata.name,IMAGE:.spec.containers[0].image'
+```
+
+Don't want to wait for the 2–3 minute check? Press **Refresh** on the app in the UI, or:
+
+```powershell
+kubectl --context kind-incidentlens -n argocd annotate application orders argocd.argoproj.io/refresh=normal --overwrite
+```
+
+### Roll back
+Revert the deploy commit in Git; Argo CD deploys the previous image:
+
+```powershell
+git pull
+git log --oneline -5 -- deploy/helm/values     # find the bot's "Deploy sha-..." commit
+git revert --no-edit <commit>
+git push
+```
+
+Pushing a revert directly to `main` is fine for an emergency rollback (it is still recorded and reviewable); for anything else use a pull request. Avoid **Rollback** in the UI for these apps: with automated sync enabled, Argo CD would just sync back to Git.
+
+### Change a setting
+Edit `deploy/helm/values/<service>.yaml` (or the chart) in a pull request. After the merge Argo CD applies it.
+
+### See what is deployed and why
+
+| Command | Shows |
+|---|---|
+| `kubectl ... -n argocd get applications` | Sync and health of every app |
+| `kubectl ... -n argocd get application orders -o jsonpath='{.status.sync.revision}'` | The Git commit currently deployed |
+| `kubectl ... -n argocd get application orders -o jsonpath='{.status.conditions}'` | Errors (e.g. a chart that doesn't render) |
+| `kubectl ... -n argocd describe application orders` | Everything, including the last sync result and events |
+| `kubectl ... -n argocd get application orders -o jsonpath='{range .status.history[*]}{.id} {.revision} {.deployedAt}{"\n"}{end}'` | Deployment history: which commit, when |
+
+### Pause an app (drills, incidents)
+
+Self-heal undoes *every* manual change, including deliberate ones such as a chaos experiment or an emergency fix. To pause one app:
+
+```powershell
+kubectl --context kind-incidentlens -n argocd patch application orders --type merge --patch-file deploy/argocd/pause-sync.yaml
+```
+
+The app now shows **OutOfSync** when the cluster differs from Git, but leaves it alone. To resume (Argo CD immediately syncs back to Git):
+
+```powershell
+kubectl --context kind-incidentlens apply -f deploy/argocd/apps/orders.yaml
+```
+
+The root app has no self-heal precisely so that this works; a pause also ends when that app's file changes in Git. Always resume when you're done; a paused app silently stops receiving deployments.
+
+## Security
+
+- **AppProject fence:** Applications can only use this repository, only deploy into `incidentlens`, `monitoring` and `argocd`, and can't create cluster-wide resources (ClusterRoles, CRDs, Namespaces).
+- **No credentials anywhere:** the repo and images are public; Argo CD's admin password exists only in the cluster; CI uses only its automatic `GITHUB_TOKEN`, with `contents: write` limited to the Deploy job.
+- **Trust model:** whoever can merge to `main` decides what runs in the cluster. That is the point of GitOps, and why `main` should be protected by pull-request review.
+- Argo CD itself needs wide permissions in the cluster (it creates things): protect its admin login.
+
+## Troubleshooting
+
+| Problem | Cause | Fix |
+|---|---|---|
+| App **OutOfSync** for a long time | Automated sync paused, or a sync error | `describe application <app>` → *Conditions* / *Operation State*; resume it if paused |
+| App **Degraded** | Deployed, but a pod isn't healthy (e.g. `ImagePullBackOff`, `CrashLoopBackOff`) | Treat it like any failing pod: `kubectl describe pod` ([alerts.md runbooks](alerts.md#runbooks)). Fix in Git, or revert the deploy commit |
+| `ComparisonError` / `Unable to generate manifests` | The chart or values don't render | Run `helm template` locally with the same values; CI's Helm job should catch it before merge |
+| New commit not deployed after 5 minutes | Argo CD hasn't checked yet, or the Deploy job didn't run | `gh run list --branch main` (did *Deploy* succeed?); press **Refresh**; check `.status.sync.revision` |
+| Deploy job: `Could not push the deploy commit` | Several merges at once kept changing `main` | Re-run the job: `gh run rerun <id> --failed` |
+| My `kubectl` / `helm` change disappeared | Self-heal | Expected. Change Git, or [pause the app](#pause-an-app-drills-incidents) |
+| `git push` rejected (`fetch first`) | The bot pushed a deploy commit to `main` | `git pull --rebase`, then push again |
+| `application ... is not permitted in project` / `destination ... not permitted` | The app targets a namespace or repo outside the AppProject | Use an allowed namespace, or change `project.yaml` on purpose |
+| UI login fails | Wrong password, or the initial secret was deleted after a change | Use the password you set; reset with `argocd account update-password` via the CLI |
+
+## Measured
+
+The first GitOps deploys and drills (2026-12-04, local kind cluster):
+
+| What | Result |
+|---|---|
+| Handover from Helm | 0 pods restarted; all 5 apps Synced/Healthy within ~10 s of the bootstrap |
+| Self-heal | `kubectl scale deployment orders --replicas=3` undone in ~2 s |
+| Pause / resume | Paused app kept a manual change (OutOfSync); re-applying its file restored Git's state in ~2 s |

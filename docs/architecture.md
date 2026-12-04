@@ -75,6 +75,7 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - Pods have CPU and memory **requests and limits**, and run as non-root with a read-only filesystem and no Linux capabilities.
 - **Helm:** one shared chart (`deploy/helm/incidentlens-service`) is installed three times, as separate releases named `orders`, `payments` and `inventory`. Each release has its own small values file in `deploy/helm/values/`. Shared settings (probes, limits, security) live in one place, but each service can still be upgraded or rolled back on its own.
 - Files: `deploy/kind/kind-config.yaml` and `deploy/helm/`. See [kubernetes.md](kubernetes.md) and [helm.md](helm.md) for the step-by-step guides.
+- Since Phase 3 the releases are rendered and applied by **Argo CD** instead of `helm upgrade` (see below).
 
 ## Observability (Phase 2)
 
@@ -116,6 +117,22 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - **Tempo** runs as a single pod and keeps traces for 2 days on the pod's disk.
 - **Logs ↔ traces:** JSON log lines written during a request carry `trace_id` / `span_id`. Grafana turns them into links in both directions.
 - See [tracing.md](tracing.md).
+
+## CI/CD and GitOps (Phase 3)
+
+```
+ pull request ─► GitHub Actions: tests, Helm, alert rules ─► build + Trivy scan (no push)
+ merge to main ─► same checks ─► push images ghcr.io/siddhiayare03/incidentlens-<svc>:sha-<commit>
+                              └─► Deploy job: commit tag sha-<commit> into deploy/helm/values/
+                                                         │
+ kind cluster: Argo CD ◄── polls GitHub (~2–3 min) ◄──────┘
+                 └─► renders deploy/helm/incidentlens-service + values ─► rolling update
+```
+
+- **CI** (`.github/workflows/ci.yaml`) checks every pull request and push. Images are only built from code that passed, and only pushed from `main` (`sha-<commit>`) and release tags (`1.2.3`); never `latest`. See [ci-cd.md](ci-cd.md).
+- **GitOps:** Argo CD (namespace `argocd`) deploys the three services and the `incidentlens-monitoring` chart from Git. An app-of-apps (`deploy/argocd/root-app.yaml`) creates one Application per file in `deploy/argocd/apps/`; an AppProject limits them to this repository, the `incidentlens`/`monitoring` namespaces and namespaced resources. Self-heal undoes manual drift; rollback = `git revert`. See [gitops.md](gitops.md).
+- The monitoring tools (Prometheus stack, Loki, Alloy, Tempo) and Argo CD itself remain Helm installs.
+- Every deployment is a Git commit with a timestamp: the "recent deployments" evidence used in Phases 4–5.
 
 ## Data design notes
 

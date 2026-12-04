@@ -62,27 +62,32 @@ incidentlens-control-plane   Ready    control-plane   44s   v1.37.0
 
 Nothing to do: CI publishes the images to the GitHub Container Registry, and the values files point there (`ghcr.io/siddhiayare03/incidentlens-<service>`, tag `0.5.0`). The cluster downloads them the first time a pod starts. See [ci-cd.md](ci-cd.md#images-and-tags).
 
-**Testing code that isn't pushed yet** (or working offline)? Build the image on your PC and copy it into the cluster with a tag of your own, then deploy with that tag:
+**Testing code that isn't pushed yet** (or working offline)? Build the image on your PC, copy it into the cluster with a tag of your own, pause the app in Argo CD (otherwise it puts Git's image back within seconds) and switch the image:
 
 ```powershell
-docker build -t ghcr.io/siddhiayare03/incidentlens-orders:dev services\orders
-kind load docker-image ghcr.io/siddhiayare03/incidentlens-orders:dev --name incidentlens
-helm upgrade --install orders deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml --set image.tag=dev -n incidentlens --kube-context kind-incidentlens --wait
+docker build -t ghcr.io/siddhiayare03/incidentlens-orders:dev1 services\orders
+kind load docker-image ghcr.io/siddhiayare03/incidentlens-orders:dev1 --name incidentlens
+kubectl --context kind-incidentlens -n argocd patch application orders --type merge --patch-file deploy/argocd/pause-sync.yaml
+kubectl --context kind-incidentlens -n incidentlens set image deployment/orders orders=ghcr.io/siddhiayare03/incidentlens-orders:dev1
 ```
+
+Use a new tag (`dev2`, `dev3`...) for every build. When you're done, resume the app (`kubectl --context kind-incidentlens apply -f deploy/argocd/apps/orders.yaml`), which puts Git's version back.
 
 The cluster can't see images in your PC's Docker, so `kind load` copies one in. Because the image is already there, Kubernetes doesn't try to download it (`pullPolicy: IfNotPresent`).
 
-## 3. Deploy with Helm
+## 3. Deploy
 
-> **First time on a new cluster?** Install the monitoring stack first (see [observability.md](observability.md), "Install the monitoring stack", steps 1–3). The services' chart creates a ServiceMonitor, a Kubernetes type that only exists once the monitoring stack is installed.
+The services are deployed by **Argo CD** from Git (GitOps). On a new cluster:
+
+1. Install the monitoring stack ([observability.md](observability.md), "Install the monitoring stack", steps 1–2). The services' chart creates a ServiceMonitor, a Kubernetes type that only exists once the monitoring stack is installed.
+2. Install Argo CD and apply the two bootstrap files ([gitops.md](gitops.md#install-once-per-cluster)):
 
 ```powershell
-helm upgrade --install orders    deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml    -n incidentlens --create-namespace --kube-context kind-incidentlens --wait
-helm upgrade --install payments  deploy/helm/incidentlens-service -f deploy/helm/values/payments.yaml  -n incidentlens --create-namespace --kube-context kind-incidentlens --wait
-helm upgrade --install inventory deploy/helm/incidentlens-service -f deploy/helm/values/inventory.yaml -n incidentlens --create-namespace --kube-context kind-incidentlens --wait
+kubectl --context kind-incidentlens create namespace incidentlens
+kubectl --context kind-incidentlens apply -f deploy/argocd/project.yaml -f deploy/argocd/root-app.yaml
 ```
 
-Each command installs one service from the shared chart, or upgrades it if it is already installed. [helm.md](helm.md) explains every part of these commands, plus how to upgrade and roll back.
+Argo CD then deploys the three services from `deploy/helm/incidentlens-service` + `deploy/helm/values/<service>.yaml`. ([helm.md](helm.md) explains the chart; Argo CD renders it the same way `helm template` does.)
 
 Check the pods:
 
@@ -150,9 +155,9 @@ These are the defaults in `deploy/helm/incidentlens-service/values.yaml`, shared
 
 ## Updating a service
 
-After changing code, build with a **new tag**, load it, change `tag:` in the service's values file, and run `helm upgrade`. See "Deploy a new version of a service" in [helm.md](helm.md).
+Merge the code change through a pull request. CI builds a new image and writes its tag into the values file; Argo CD deploys it ([gitops.md](gitops.md#deploy-a-change)).
 
-Reusing the same tag doesn't work reliably, because Kubernetes thinks it already has that image.
+Every image gets a **new tag**. Reusing a tag doesn't work reliably, because Kubernetes thinks it already has that image.
 
 ## Stop or delete the cluster
 

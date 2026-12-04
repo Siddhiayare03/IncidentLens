@@ -7,7 +7,7 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
 > **Current status: Phase 3, CI/CD and GitOps (in progress).**
-> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions. Image publishing, GitOps deployment (Argo CD), incident management and AI come next.
+> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Discord notifications, incident management and AI come next.
 
 ## Services
 
@@ -36,9 +36,11 @@ IncidentLens/
 │   ├── alerts.md             Alert rules, tests and runbooks
 │   ├── logging.md            Structured logs, Loki, Alloy, LogQL
 │   ├── tracing.md            OpenTelemetry traces, Tempo, TraceQL
-│   └── ci-cd.md              GitHub Actions: what CI checks, pull request workflow
+│   ├── ci-cd.md              GitHub Actions: what CI checks, pull request workflow, images
+│   └── gitops.md             Argo CD: deploy, roll back, pause, troubleshoot
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
+│   ├── argocd/               Argo CD settings, AppProject, root app, apps/ (one per service + monitoring)
 │   ├── helm/
 │   │   ├── incidentlens-service/     Shared Helm chart (Deployment, Service, ServiceMonitor)
 │   │   ├── incidentlens-monitoring/  Grafana dashboards and Prometheus alert rules (with promtool tests)
@@ -205,15 +207,29 @@ See **[docs/kubernetes.md](docs/kubernetes.md)** for the full guide: it explains
 
 ```powershell
 kind create cluster --config deploy/kind/kind-config.yaml
-# Install the monitoring stack first (it creates the Grafana password and ServiceMonitor type):
-# see docs/observability.md, "Install the monitoring stack", steps 1-3.
-foreach ($s in 'orders','payments','inventory') { helm upgrade --install $s deploy/helm/incidentlens-service -f "deploy/helm/values/$s.yaml" -n incidentlens --create-namespace --kube-context kind-incidentlens --wait }
-kubectl --context kind-incidentlens -n incidentlens get pods
+# 1. Install the monitoring stack (it creates the Grafana password and the ServiceMonitor type):
+#    see docs/observability.md, "Install the monitoring stack", steps 1-2.
+# 2. Install Argo CD, then hand it the repository:
+helm upgrade --install argocd oci://ghcr.io/argoproj/argo-helm/argo-cd --version 10.20.4 -n argocd --create-namespace -f deploy/argocd/argocd-values.yaml --kube-context kind-incidentlens --wait
+kubectl --context kind-incidentlens create namespace incidentlens
+kubectl --context kind-incidentlens apply -f deploy/argocd/project.yaml -f deploy/argocd/root-app.yaml
+kubectl --context kind-incidentlens -n argocd get applications
 ```
 
-The `foreach` line runs the same `helm` command once per service. The cluster downloads the images from the GitHub Container Registry (`ghcr.io/siddhiayare03/incidentlens-<service>`), where CI publishes them. [docs/helm.md](docs/helm.md) explains Helm, upgrades and rollbacks.
+**Argo CD** deploys the services (and the dashboards and alert rules) from Git: the Helm chart in `deploy/helm/` plus each service's values file. The cluster downloads the images from the GitHub Container Registry (`ghcr.io/siddhiayare03/incidentlens-<service>`), where CI publishes them. [docs/helm.md](docs/helm.md) explains the chart.
 
-## 6. Monitoring
+## 6. GitOps: how changes reach the cluster
+
+Merge a pull request → CI tests it, builds and pushes the images, and commits the new image tag into `deploy/helm/values/` → **Argo CD** notices (within ~3 minutes) and rolls it out. Rolling back is `git revert` of that commit. Manual changes made with `kubectl` are undone automatically (*self-heal*), so the cluster always matches Git.
+
+```powershell
+kubectl --context kind-incidentlens -n argocd port-forward svc/argocd-server 8080:80
+# open http://localhost:8080 (user: admin, password: see docs/gitops.md)
+```
+
+Full guide, including deploying, rolling back, pausing an app and troubleshooting: **[docs/gitops.md](docs/gitops.md)**.
+
+## 7. Monitoring
 
 Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Nine alert rules (service down, error rate, latency, OOM, bad image...) fire into Alertmanager; see **[docs/alerts.md](docs/alerts.md)** for each alert's runbook and how to test them.
 
@@ -225,19 +241,19 @@ kubectl --context kind-incidentlens -n monitoring port-forward svc/monitoring-gr
 
 Full guide, including installation, PromQL examples and troubleshooting: **[docs/observability.md](docs/observability.md)**.
 
-## 7. Logs
+## 8. Logs
 
 Every container's logs (and Kubernetes events) are collected by Alloy into Loki. The services write one JSON object per log line, so you can filter on fields such as `level`, `status` or `route`. Search them in Grafana: the **Logs (Loki)** row of the Service Overview dashboard, or **Explore → Loki**, e.g. `{namespace="incidentlens"} | json | status >= 400`.
 
 Full guide, including installation, LogQL examples and troubleshooting: **[docs/logging.md](docs/logging.md)**.
 
-## 8. Traces
+## 9. Traces
 
 Every request becomes a **trace**: a timed tree of steps (the request itself, plus one business step such as `orders.create`). The services send traces with OpenTelemetry to Alloy, which forwards them to Tempo. Log lines written during a request carry its `trace_id`, so in Grafana you can jump from a log line to its trace (**View trace**) and back (**Logs for this span**). See the **Traces (Tempo)** row of the Service Overview dashboard, or **Explore → Tempo**, e.g. `{ span.http.status_code >= 400 }`.
 
 Full guide, including installation, TraceQL examples and troubleshooting: **[docs/tracing.md](docs/tracing.md)**.
 
-## 9. Continuous Integration
+## 10. Continuous Integration
 
 Every push to `main` and every pull request runs `.github/workflows/ci.yaml` on GitHub Actions: the tests of all three services, Helm chart checks, the alert-rule tests and the Docker builds (the badge at the top shows the latest result). Make changes on a branch, open a pull request, and merge when all checks are green:
 
@@ -249,7 +265,7 @@ gh pr create --fill
 gh pr checks --watch
 ```
 
-Images are published to GHCR by CI: every commit on `main` as `sha-<commit>`, and every release tag `v1.2.3` as `1.2.3` (never `latest`).
+Images are published to GHCR by CI: every commit on `main` as `sha-<commit>`, and every release tag `v1.2.3` as `1.2.3` (never `latest`). After each merge, CI's Deploy job commits the new tag for Argo CD, so run `git pull` before starting new work.
 
 Full guide, including releasing a version and fixing a failed run: **[docs/ci-cd.md](docs/ci-cd.md)**.
 
@@ -288,7 +304,7 @@ Settings are checked when the service starts: an invalid value stops the service
 
 1. Local Application Foundation ✅
 2. Kubernetes and Observability ✅
-3. **CI/CD and GitOps** (current: CI and image publishing done; Argo CD and Discord next)
+3. **CI/CD and GitOps** (current: CI, image publishing and GitOps with Argo CD done; Discord notifications next)
 4. SRE and Incident Management
 5. AI Investigation Engine
 6. Evaluation and Controlled Remediation

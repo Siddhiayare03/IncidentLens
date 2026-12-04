@@ -96,10 +96,9 @@ Each test feeds made-up metric values (e.g. `'1 1 0x5'`: 1, 1, then six 0s, one 
 
 ## Install
 
+The rules and dashboard (`incidentlens-monitoring` chart) are deployed by **Argo CD** from Git ([gitops.md](gitops.md)): change the rules in a pull request, and after the merge Argo CD applies them. The Alertmanager routing is part of the monitoring stack, installed with Helm:
+
 ```powershell
-# Rules + dashboard
-helm upgrade --install incidentlens-monitoring deploy/helm/incidentlens-monitoring -n monitoring --kube-context kind-incidentlens --wait
-# Alertmanager routing
 helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version 94.4.1 -n monitoring -f deploy/monitoring/kube-prometheus-stack-values.yaml --kube-context kind-incidentlens --wait --timeout 10m
 ```
 
@@ -123,7 +122,11 @@ Then, with the Prometheus port-forward running ([observability.md](observability
 
 ## Try it: two safe live tests
 
-Both only touch the local kind cluster and are undone in a minute. Measured on 2026-12-04:
+Both only touch the local kind cluster and are undone in a minute.
+
+**Since Argo CD (Milestone 3.3), pause the app first**: otherwise self-heal undoes the breakage within seconds, before any alert can fire ([gitops.md](gitops.md#pause-an-app-drills-incidents)). Resuming the app is also the fix.
+
+Measured on 2026-12-04 (before Argo CD):
 
 | Test | Alert | Time to fire (MTTD) | Resolved after the fix |
 |---|---|---|---|
@@ -135,26 +138,30 @@ Time to fire = up to ~1 minute until the new state shows up in the metrics (30 s
 ### Test 1: bad container image
 
 ```powershell
-helm upgrade orders deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml --set image.tag=does-not-exist -n incidentlens --kube-context kind-incidentlens
+kubectl --context kind-incidentlens -n argocd patch application orders --type merge --patch-file deploy/argocd/pause-sync.yaml
+kubectl --context kind-incidentlens -n incidentlens set image deployment/orders orders=ghcr.io/siddhiayare03/incidentlens-orders:does-not-exist
 kubectl --context kind-incidentlens -n incidentlens get pods
 ```
 
 A new orders pod shows `ErrImagePull` / `ImagePullBackOff`. **The old pod keeps serving**: Kubernetes only removes it once the new pod is ready (a *rolling update*), so users aren't affected, but the deployment is stuck. After ~3 minutes, `IncidentLensImagePullFailure` fires. Undo:
 
 ```powershell
-helm rollback orders -n incidentlens --kube-context kind-incidentlens --wait
+kubectl --context kind-incidentlens apply -f deploy/argocd/apps/orders.yaml
 ```
+
+Resuming the app makes Argo CD sync back to Git, which sets the real image again.
 
 ### Test 2: no pods
 
 ```powershell
+kubectl --context kind-incidentlens -n argocd patch application payments --type merge --patch-file deploy/argocd/pause-sync.yaml
 kubectl --context kind-incidentlens -n incidentlens scale deployment payments --replicas=0
 ```
 
 After ~3 minutes, `IncidentLensNoAvailablePods` fires. `IncidentLensServiceDown` does **not**: with no pod there is nothing to scrape, so payments' `up` metric disappears instead of becoming 0. That is why both alerts exist. Undo:
 
 ```powershell
-kubectl --context kind-incidentlens -n incidentlens scale deployment payments --replicas=1
+kubectl --context kind-incidentlens apply -f deploy/argocd/apps/payments.yaml
 ```
 
 ## Silence an alert
@@ -186,7 +193,7 @@ In Grafana: the Service Overview dashboard, the **Kubernetes events** panel, and
 ### IncidentLensHighErrorRate
 - **Means:** more than 5% of requests end with HTTP 5xx (the service's own fault).
 - **Likely causes:** a dependency failing (e.g. the database, from Phase 4), a bug in a new version, resources running out.
-- **Check:** dashboard **Responses by status code** (which route?), Loki `{namespace="incidentlens", app="<service>"} | json | level="ERROR"` (look at `exception`), Tempo `{ resource.service.name = "<service>" && span.http.status_code >= 500 }`. Was there a recent deployment? `helm history <service> -n incidentlens --kube-context kind-incidentlens`.
+- **Check:** dashboard **Responses by status code** (which route?), Loki `{namespace="incidentlens", app="<service>"} | json | level="ERROR"` (look at `exception`), Tempo `{ resource.service.name = "<service>" && span.http.status_code >= 500 }`. Was there a recent deployment? `git log --oneline -5 -- deploy/helm/values` and Argo CD's app history ([gitops.md](gitops.md#see-what-is-deployed-and-why)).
 
 ### IncidentLensHighLatency
 - **Means:** the slowest 5% of requests take more than 500 ms.
@@ -196,7 +203,7 @@ In Grafana: the Service Overview dashboard, the **Kubernetes events** panel, and
 ### IncidentLensImagePullFailure
 - **Means:** Kubernetes can't get the container image, so the new pod never starts.
 - **Likely causes:** wrong image tag in the values file, image not loaded into kind (`kind load docker-image ...`), typo in the image name.
-- **Check:** `describe pod <pod>` (the event says which image failed). Fix the tag or load the image, or `helm rollback <service>`.
+- **Check:** `describe pod <pod>` (the event says which image failed), and whether the tag exists: `docker manifest inspect ghcr.io/siddhiayare03/incidentlens-<service>:<tag>`. Fix the tag in Git, or revert the deploy commit ([gitops.md](gitops.md#roll-back)).
 
 ### IncidentLensContainerRestarting
 - **Means:** the container keeps exiting and Kubernetes keeps restarting it (often `CrashLoopBackOff`).

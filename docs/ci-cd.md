@@ -10,7 +10,7 @@ Phase 3 builds this up step by step:
 |---|---|
 | 3.1 ✅ | CI: tests, Helm checks, alert-rule tests and Docker builds on every push and pull request |
 | 3.2 ✅ | Images scanned and pushed to the GitHub Container Registry (GHCR) with traceable tags |
-| 3.3 | Argo CD deploys from Git (GitOps) |
+| 3.3 ✅ | CI writes the new image tag into Git; Argo CD deploys it ([gitops.md](gitops.md)) |
 | 3.4 | Alerts sent to Discord |
 
 ## Concepts in plain English
@@ -41,12 +41,13 @@ File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every versio
 | **Helm charts** | `helm lint` + `helm template` for both charts, with each service's values | [helm.md](helm.md) |
 | **Alert rules (promtool)** | `promtool check rules` + `promtool test rules` | [alerts.md](alerts.md#test-the-rules-promtool) |
 | **Docker image (orders / payments / inventory)** | Builds each image, scans it with Trivy, and (only on `main` and version tags) pushes it to GHCR. Runs after the checks above pass | `docker build services\orders` |
+| **Deploy (update image tags in Git)** | Only on `main`, after the images are pushed: sets `tag: "sha-<commit>"` in `deploy/helm/values/*.yaml` and pushes that commit as `github-actions[bot]`. Argo CD deploys it ([gitops.md](gitops.md)) | – |
 
-That is 8 jobs in total. The 5 checks run in parallel, then the 3 image jobs: a run takes about 2–3 minutes.
+That is 8 jobs on a pull request (the 5 checks in parallel, then the 3 image jobs) and 9 on `main` (plus Deploy). A run takes about 2–3 minutes.
 
 Design notes:
 
-- **Least privilege:** `permissions: contents: read` for every job; only the Docker image job also gets `packages: write`, to push images.
+- **Least privilege:** `permissions: contents: read` for every job; only the Docker image job also gets `packages: write` (push images) and only the Deploy job gets `contents: write` (push the tag commit).
 - **No stored secrets:** pushing to GHCR uses `GITHUB_TOKEN`, a token GitHub creates for each run and throws away afterwards.
 - **Images only from checked code:** the image jobs `need` the test, Helm and alert-rule jobs, so a failing test means no image.
 - **Pinned tool versions** (Python 3.12, Helm v4.2.2, Prometheus v3.16.0) match the development PC, so "works on my machine" also means "works in CI".

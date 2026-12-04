@@ -3,7 +3,8 @@
 #
 # Runs on: every push to main, every version tag (v1.2.3), every pull request,
 # and on demand (Actions tab → CI → Run workflow).
-# Tests, Helm and alert-rule checks run in parallel; the Docker image job runs after they pass.
+# Tests, Helm and alert-rule checks run in parallel; the Docker image job runs after they pass;
+# on main, the Deploy job then writes the new image tag into Git for Argo CD (docs/gitops.md).
 # Images are pushed to GHCR only from main and from version tags, never from pull requests.
 
 name: CI
@@ -191,3 +192,57 @@ jobs:
             echo "### Published ${{ matrix.service }}"
             echo '${{ steps.meta.outputs.tags }}' | sed 's/^/- `/; s/$/`/'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # 5. GitOps deploy: write the new image tag into Git; Argo CD (in the cluster) deploys it.
+  #    Only for pushes to main, after all three images are pushed. See docs/gitops.md.
+  #    The commit is pushed with GITHUB_TOKEN, and GitHub never starts a workflow run for
+  #    such a push, so this can't trigger itself in a loop.
+  deploy:
+    name: Deploy (update image tags in Git)
+    needs: [docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write        # push the commit to main
+    # One deploy at a time, in order; never cancel one halfway.
+    concurrency:
+      group: gitops-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Set image tags to this commit
+        id: tags
+        run: |
+          tag="sha-${GITHUB_SHA::7}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          for svc in orders payments inventory; do
+            sed -i -E "s/^(  tag: ).*/\1\"$tag\"/" "deploy/helm/values/$svc.yaml"
+          done
+          git diff
+
+      - name: Commit and push
+        env:
+          TAG: ${{ steps.tags.outputs.tag }}
+        run: |
+          if git diff --quiet; then
+            echo "Image tags are already $TAG: nothing to deploy."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Deploy $TAG [orders, payments, inventory]" -m "Source commit: $GITHUB_SHA"
+          # Someone may have merged meanwhile: rebase onto the latest main and retry.
+          for attempt in 1 2 3; do
+            if git pull --rebase origin main && git push origin HEAD:main; then
+              echo "### Deployed $TAG" >> "$GITHUB_STEP_SUMMARY"
+              echo "Argo CD picks it up within ~3 minutes." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Could not push the deploy commit after 3 attempts"
+          exit 1
