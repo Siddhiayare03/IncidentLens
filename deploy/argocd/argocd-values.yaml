@@ -1,0 +1,50 @@
+# Settings for Argo CD on the local kind cluster.
+# Chart: oci://ghcr.io/argoproj/argo-helm/argo-cd 10.20.4 (Argo CD v3.6.4)
+#
+# Install (see docs/gitops.md):
+#   helm upgrade --install argocd oci://ghcr.io/argoproj/argo-helm/argo-cd --version 10.20.4
+#     -n argocd --create-namespace -f deploy/argocd/argocd-values.yaml ...
+#
+# Argo CD itself is installed with Helm (something has to exist before it can manage things).
+# Everything it deploys comes from Git: deploy/argocd/.
+
+configs:
+  params:
+    # Serve the UI over plain HTTP. We only reach it through `kubectl port-forward`
+    # (traffic stays on your PC); a real installation would put TLS on an ingress instead.
+    server.insecure: true
+  cm:
+    # How often Argo CD checks Git for changes: every 2 minutes, plus up to 1 minute of
+    # random delay so many apps don't all check at once. (GitHub can't reach the kind
+    # cluster, so a push notification (webhook) isn't possible here.)
+    timeout.reconciliation: 120s
+    timeout.reconciliation.jitter: 60s
+
+# Single sign-on (Dex) and notifications aren't used: we log in as admin locally,
+# and alerts go through Alertmanager.
+dex:
+  enabled: false
+notifications:
+  enabled: false
+
+# One small replica of each component.
+controller:            # compares Git with the cluster and applies changes
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+repoServer:            # downloads the repository and renders the Helm charts
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+server:                # the web UI and API
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+applicationSet:        # not used yet; kept small
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+redis:                 # cache
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}

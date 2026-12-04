@@ -1,0 +1,21 @@
+# The "app of apps": one Application that creates the others from deploy/argocd/apps/.
+# Applied once by hand (docs/gitops.md, "Bootstrap"). After that, adding or removing an
+# application is a Git change: add or delete a file in deploy/argocd/apps/.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: incidentlens-root
+  namespace: argocd
+spec:
+  project: incidentlens
+  source:
+    repoURL: https://github.com/Siddhiayare03/IncidentLens.git
+    targetRevision: main
+    path: deploy/argocd/apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true      # an app file deleted from Git -> the Application is deleted
+      selfHeal: true   # a manual change to an Application is undone

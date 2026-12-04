@@ -1,0 +1,22 @@
+# IncidentLens dashboards and alert rules: deployed by Argo CD from Git.
+# Chart: deploy/helm/incidentlens-monitoring (needs kube-prometheus-stack installed).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: incidentlens-monitoring
+  namespace: argocd
+spec:
+  project: incidentlens
+  source:
+    repoURL: https://github.com/Siddhiayare03/IncidentLens.git
+    targetRevision: main
+    path: deploy/helm/incidentlens-monitoring
+    helm:
+      releaseName: incidentlens-monitoring
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

@@ -1,0 +1,25 @@
+# Payments Service: deployed by Argo CD from Git.
+# Chart: deploy/helm/incidentlens-service, settings: deploy/helm/values/payments.yaml
+# (CI updates the image tag in that file after each merge to main; see docs/gitops.md).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: payments
+  namespace: argocd
+spec:
+  project: incidentlens
+  source:
+    repoURL: https://github.com/Siddhiayare03/IncidentLens.git
+    targetRevision: main
+    path: deploy/helm/incidentlens-service
+    helm:
+      releaseName: payments
+      valueFiles:
+        - ../values/payments.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: incidentlens
+  syncPolicy:
+    automated:
+      prune: true      # resources removed from the chart are deleted
+      selfHeal: true   # manual changes in the cluster are undone
