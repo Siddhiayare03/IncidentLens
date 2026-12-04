@@ -18,6 +18,8 @@ port: 8000
 # Environment variables passed to the container.
 env:
   LOG_LEVEL: "INFO"
+  # One JSON object per log line, so Loki can read fields such as level and status.
+  LOG_FORMAT: "json"
 
 # requests = guaranteed amount; limits = maximum allowed.
 # Above the memory limit the container is killed (OOMKilled);

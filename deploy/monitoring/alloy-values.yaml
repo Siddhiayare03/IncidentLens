@@ -1,0 +1,98 @@
+# Settings for Grafana Alloy (log collector) on the local kind cluster.
+# Chart: oci://ghcr.io/grafana/helm-charts/alloy 1.16.0 (Alloy v1.22.0)
+#
+# Install (see docs/logging.md):
+#   helm upgrade --install alloy oci://ghcr.io/grafana/helm-charts/alloy
+#     --version 1.16.0 -n monitoring -f deploy/monitoring/alloy-values.yaml ...
+
+# One Alloy pod for the whole cluster. It reads logs through the Kubernetes API,
+# so it doesn't need to run on every node (a DaemonSet would collect logs twice).
+controller:
+  type: deployment
+  replicas: 1
+
+alloy:
+  # Don't send anonymous usage statistics to Grafana Labs.
+  enableReporting: false
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+  # The Alloy pipeline. Each block is a "component"; forward_to / targets connect them.
+  #
+  #   discovery.kubernetes ──► discovery.relabel ──► loki.source.kubernetes ──┐
+  #                                                                           ├──► loki.write ──► Loki
+  #                              loki.source.kubernetes_events ───────────────┘
+  configMap:
+    content: |
+      // 1. Find every pod in the cluster.
+      discovery.kubernetes "pods" {
+        role = "pod"
+      }
+
+      // 2. Turn Kubernetes metadata into a FEW Loki labels.
+      //    Labels are for finding streams (which service, which pod). Fields such as
+      //    level or status stay inside the JSON log line and are read at query time
+      //    with `| json`: too many label values slow Loki down (high cardinality).
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+          target_label  = "app"
+        }
+      }
+
+      // 3. Read every container's logs through the Kubernetes API (like `kubectl logs`).
+      //    No access to the node's disk is needed.
+      loki.source.kubernetes "pods" {
+        targets    = discovery.relabel.pods.output
+        forward_to = [loki.write.default.receiver]
+      }
+
+      // 4. Kubernetes events: what Kubernetes itself did (Scheduled, Killing,
+      //    BackOff, Unhealthy, OOMKilling...). Key evidence when investigating incidents.
+      loki.source.kubernetes_events "events" {
+        log_format = "json"
+        forward_to = [loki.write.default.receiver]
+      }
+
+      // 5. Send everything to Loki.
+      loki.write "default" {
+        endpoint {
+          url = "http://loki.monitoring.svc:3100/loki/api/v1/push"
+        }
+      }
+
+# ---------- Permissions (least privilege) ----------
+# The chart's defaults also allow reading every Secret and ConfigMap in the cluster,
+# node metrics and more. This pipeline only needs pods, their logs, namespaces and events.
+# Both lists end up in the same ClusterRole. (The chart requires clusterRules to be
+# non-empty when overridden, so the events rule lives there.)
+rbac:
+  create: true
+  rules:
+    # discovery.kubernetes + loki.source.kubernetes
+    - apiGroups: [""]
+      resources: ["pods", "pods/log", "namespaces"]
+      verbs: ["get", "list", "watch"]
+  clusterRules:
+    # loki.source.kubernetes_events
+    - apiGroups: [""]
+      resources: ["events"]
+      verbs: ["get", "list", "watch"]

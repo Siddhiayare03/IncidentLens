@@ -75,9 +75,9 @@ helm list -n incidentlens --kube-context kind-incidentlens
 
 ```
 NAME       NAMESPACE     REVISION  STATUS    CHART                       APP VERSION
-inventory  incidentlens  1         deployed  incidentlens-service-0.2.0  0.3.0
-orders     incidentlens  1         deployed  incidentlens-service-0.2.0  0.3.0
-payments   incidentlens  1         deployed  incidentlens-service-0.2.0  0.3.0
+inventory  incidentlens  1         deployed  incidentlens-service-0.3.0  0.4.0
+orders     incidentlens  1         deployed  incidentlens-service-0.3.0  0.4.0
+payments   incidentlens  1         deployed  incidentlens-service-0.3.0  0.4.0
 ```
 
 ## Change a setting

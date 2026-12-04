@@ -5,7 +5,7 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
 > **Current status: Phase 2, Kubernetes and Observability (in progress).**
-> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana. Logs, tracing, alert rules, CI/CD and AI come next.
+> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki. Tracing, alert rules, CI/CD and AI come next.
 
 ## Services
 
@@ -29,7 +29,8 @@ IncidentLens/
 │   ├── architecture.md       Architecture notes
 │   ├── kubernetes.md         Step-by-step local Kubernetes guide
 │   ├── helm.md               Helm: install, upgrade, rollback
-│   └── observability.md      Prometheus, Grafana, Alertmanager
+│   ├── observability.md      Prometheus, Grafana, Alertmanager
+│   └── logging.md            Structured logs, Loki, Alloy, LogQL
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
 │   ├── helm/
@@ -37,7 +38,9 @@ IncidentLens/
 │   │   ├── incidentlens-monitoring/  Grafana dashboards
 │   │   └── values/                   Per-service settings (image, port)
 │   └── monitoring/
-│       └── kube-prometheus-stack-values.yaml  Our settings for the monitoring stack
+│       ├── kube-prometheus-stack-values.yaml  Our settings for the monitoring stack
+│       ├── loki-values.yaml                   Our settings for Loki (log storage)
+│       └── alloy-values.yaml                  Our settings for Alloy (log collector)
 ├── scripts/
 │   └── generate-traffic.ps1  Sends test traffic to the services
 └── services/
@@ -45,7 +48,9 @@ IncidentLens/
     │   ├── app/              Application code
     │   │   ├── main.py       Creates the FastAPI app; /health, /ready, /metrics
     │   │   ├── config.py     Reads and validates settings from environment variables
-    │   │   ├── metrics.py    Prometheus metrics and request-timing middleware
+    │   │   ├── metrics.py    Prometheus metric definitions
+    │   │   ├── middleware.py Times, counts and logs every request
+    │   │   ├── logging_config.py  JSON (or text) log formatting
     │   │   ├── models.py     Pydantic models (valid request/response shapes)
     │   │   ├── routes.py     Business endpoints (/orders)
     │   │   └── storage.py    In-memory data store (replaced by PostgreSQL later)
@@ -138,7 +143,7 @@ Expected output:
 ```
 status service version
 ------ ------- -------
-ok     orders  0.3.0
+ok     orders  0.4.0
 ```
 
 Try the business endpoints:
@@ -163,9 +168,9 @@ Data is kept in memory, so it is lost when a service restarts. This is expected 
 Make sure Docker Desktop is running, then from the `IncidentLens` folder:
 
 ```powershell
-docker build -t incidentlens-orders:0.3.0 services\orders
-docker build -t incidentlens-payments:0.3.0 services\payments
-docker build -t incidentlens-inventory:0.3.0 services\inventory
+docker build -t incidentlens-orders:0.4.0 services\orders
+docker build -t incidentlens-payments:0.4.0 services\payments
+docker build -t incidentlens-inventory:0.4.0 services\inventory
 ```
 
 - `docker build` follows the `Dockerfile` in that folder to create an **image**, a packaged copy of the service and everything it needs.
@@ -174,7 +179,7 @@ docker build -t incidentlens-inventory:0.3.0 services\inventory
 Run a container from an image:
 
 ```powershell
-docker run -d --rm --name orders -p 8001:8001 incidentlens-orders:0.3.0
+docker run -d --rm --name orders -p 8001:8001 incidentlens-orders:0.4.0
 Invoke-RestMethod http://localhost:8001/health
 docker logs orders
 docker stop orders
@@ -192,7 +197,7 @@ See **[docs/kubernetes.md](docs/kubernetes.md)** for the full guide: it explains
 
 ```powershell
 kind create cluster --config deploy/kind/kind-config.yaml
-kind load docker-image incidentlens-orders:0.3.0 incidentlens-payments:0.3.0 incidentlens-inventory:0.3.0 --name incidentlens
+kind load docker-image incidentlens-orders:0.4.0 incidentlens-payments:0.4.0 incidentlens-inventory:0.4.0 --name incidentlens
 # Install the monitoring stack first (it creates the Grafana password and ServiceMonitor type):
 # see docs/observability.md, "Install the monitoring stack", steps 1-3.
 foreach ($s in 'orders','payments','inventory') { helm upgrade --install $s deploy/helm/incidentlens-service -f "deploy/helm/values/$s.yaml" -n incidentlens --create-namespace --kube-context kind-incidentlens --wait }
@@ -213,6 +218,12 @@ kubectl --context kind-incidentlens -n monitoring port-forward svc/monitoring-gr
 
 Full guide, including installation, PromQL examples and troubleshooting: **[docs/observability.md](docs/observability.md)**.
 
+## 7. Logs
+
+Every container's logs (and Kubernetes events) are collected by Alloy into Loki. The services write one JSON object per log line, so you can filter on fields such as `level`, `status` or `route`. Search them in Grafana: the **Logs (Loki)** row of the Service Overview dashboard, or **Explore → Loki**, e.g. `{namespace="incidentlens"} | json | status >= 400`.
+
+Full guide, including installation, LogQL examples and troubleshooting: **[docs/logging.md](docs/logging.md)**.
+
 ## Configuration
 
 Settings are read from environment variables. For local runs they can also come from a `.env` file in the service folder:
@@ -224,8 +235,9 @@ Copy-Item services\orders\.env.example services\orders\.env
 | Variable | Default | Meaning |
 |---|---|---|
 | `SERVICE_NAME` | service folder name | Name reported by `/health` |
-| `SERVICE_VERSION` | `0.3.0` | Version reported by `/health` |
+| `SERVICE_VERSION` | `0.4.0` | Version reported by `/health` |
 | `LOG_LEVEL` | `INFO` | One of `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+| `LOG_FORMAT` | `text` | `text` (readable) or `json` (one JSON object per line, for Loki; set by the Helm chart in Kubernetes) |
 
 Settings are checked when the service starts: an invalid value stops the service straight away with a clear error. `.env` files are ignored by Git, so never put real secrets in `.env.example`.
 
@@ -244,7 +256,7 @@ Settings are checked when the service starts: an invalid value stops the service
 ## Roadmap
 
 1. Local Application Foundation ✅
-2. **Kubernetes and Observability** (current: local cluster, Helm, Prometheus and Grafana done; logs next)
+2. **Kubernetes and Observability** (current: local cluster, Helm, Prometheus, Grafana and Loki done; tracing next)
 3. CI/CD and GitOps
 4. SRE and Incident Management
 5. AI Investigation Engine

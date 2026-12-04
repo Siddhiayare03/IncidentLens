@@ -2,7 +2,7 @@
 
 This guide covers how IncidentLens measures the health of its services with **Prometheus**, shows it in **Grafana**, and routes alerts through **Alertmanager**. Everything runs on the local kind cluster.
 
-Logs (Loki), traces (OpenTelemetry) and custom alert rules are added in later milestones.
+Logs are covered in [logging.md](logging.md). Traces (OpenTelemetry) and custom alert rules are added in later milestones.
 
 ## Concepts in plain English
 
@@ -35,7 +35,7 @@ Logs (Loki), traces (OpenTelemetry) and custom alert rules are added in later mi
 
 ## What each service measures
 
-Code: `services/<service>/app/metrics.py`.
+Code: `services/<service>/app/metrics.py` (definitions) and `app/middleware.py` (recording).
 
 | Metric | Type | Labels | Used for |
 |---|---|---|---|
@@ -63,7 +63,8 @@ kubectl --context kind-incidentlens -n incidentlens port-forward svc/orders 8001
 
 | File | Purpose |
 |---|---|
-| `services/<service>/app/metrics.py` | Metric definitions and the request-timing middleware |
+| `services/<service>/app/metrics.py` | Metric definitions |
+| `services/<service>/app/middleware.py` | Request middleware that records the metrics (and writes the access log) |
 | `deploy/helm/incidentlens-service/templates/servicemonitor.yaml` | Tells Prometheus to scrape each service |
 | `deploy/monitoring/kube-prometheus-stack-values.yaml` | Our settings for the monitoring stack |
 | `deploy/helm/incidentlens-monitoring/` | Chart that ships our Grafana dashboards (alert rules from Milestone 2.6) |

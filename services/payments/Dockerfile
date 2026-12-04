@@ -21,4 +21,5 @@ USER appuser
 
 EXPOSE 8002
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8002"]
+# --no-access-log: app/middleware.py writes our own access log (without probe noise).
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--no-access-log", "--port", "8002"]

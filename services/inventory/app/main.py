@@ -4,29 +4,26 @@ Run locally (from services/inventory):
     uvicorn app.main:app --port 8003 --reload
 """
 
-import logging
-
 from fastapi import FastAPI, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.config import get_settings
-from app.metrics import STOCK_LEVEL, MetricsMiddleware
+from app.logging_config import setup_logging
+from app.middleware import RequestMiddleware
+from app.metrics import STOCK_LEVEL
 from app.models import HealthResponse, ReadyResponse
 from app.routes import router
 from app.storage import get_store
 
 settings = get_settings()
 
-logging.basicConfig(
-    level=settings.log_level,
-    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
-)
+setup_logging(settings.log_level, settings.log_format, settings.service_name)
 
 app = FastAPI(
     title="IncidentLens Inventory Service",
     version=settings.service_version,
 )
-app.add_middleware(MetricsMiddleware)
+app.add_middleware(RequestMiddleware)
 app.include_router(router)
 
 # Publish the starting stock levels so they appear in Prometheus before any update.

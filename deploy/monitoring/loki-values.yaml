@@ -1,0 +1,71 @@
+# Settings for Loki (log storage) on the local kind cluster.
+# Chart: oci://ghcr.io/grafana-community/helm-charts/loki 21.6.5 (Loki 3.7.11)
+# The free Loki chart moved from grafana/ to grafana-community/ in March 2026.
+#
+# Install (see docs/logging.md):
+#   helm upgrade --install loki oci://ghcr.io/grafana-community/helm-charts/loki
+#     --version 21.6.5 -n monitoring -f deploy/monitoring/loki-values.yaml ...
+
+# Monolithic = one pod runs every part of Loki. Simplest mode; fine for small volumes.
+deploymentMode: Monolithic
+
+loki:
+  # Single-tenant: no "X-Scope-OrgID" header needed when sending or reading logs.
+  auth_enabled: false
+  commonConfig:
+    # Only one copy of each log stream (there is only one Loki pod).
+    replication_factor: 1
+  # Store chunks and index on the pod's own disk instead of cloud object storage (S3).
+  storage:
+    type: filesystem
+  # How Loki lays out its index. v13 + tsdb is the current recommended schema.
+  schemaConfig:
+    configs:
+      - from: "2026-01-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h
+  # Keep logs for 2 days (same as Prometheus metrics). The compactor deletes older ones.
+  limits_config:
+    retention_period: 48h
+  compactor:
+    retention_enabled: true
+    delete_request_store: filesystem
+
+singleBinary:
+  replicas: 1
+  # No persistent disk: logs are lost if Loki restarts (fine locally, like Prometheus).
+  persistence:
+    enabled: false
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 768Mi
+
+# ---------- Not needed for a small local setup ----------
+# Caches (memcached) would request well over 1 GB of memory.
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
+# Gateway (nginx in front of Loki): only useful with several Loki components.
+gateway:
+  enabled: false
+# Canary pods write test logs continuously; test pods run on `helm test`.
+lokiCanary:
+  enabled: false
+test:
+  enabled: false
+
+# The scalable/distributed components are unused in Monolithic mode.
+read:
+  replicas: 0
+write:
+  replicas: 0
+backend:
+  replicas: 0

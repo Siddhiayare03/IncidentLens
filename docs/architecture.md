@@ -84,12 +84,25 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
                                                 └── alert rules ──► Alertmanager
 ```
 
-- Each service exposes **request metrics** (`http_requests_total`, `http_request_duration_seconds`) and **one business metric**, via `app/metrics.py`. The `route` label is the route *pattern* (to avoid high cardinality), and probe/scrape endpoints are excluded so they don't hide real traffic.
+- Each service exposes **request metrics** (`http_requests_total`, `http_request_duration_seconds`) and **one business metric**, defined in `app/metrics.py` and recorded by `app/middleware.py`. The `route` label is the route *pattern* (to avoid high cardinality), and probe/scrape endpoints are excluded so they don't hide real traffic.
 - A **ServiceMonitor** (from our Helm chart) tells Prometheus to scrape each service.
 - The monitoring stack is **kube-prometheus-stack** (Prometheus Operator, Prometheus, Grafana, Alertmanager, kube-state-metrics, node-exporter) in the `monitoring` namespace, configured by `deploy/monitoring/kube-prometheus-stack-values.yaml`.
 - The Grafana admin password is a random value in a Kubernetes Secret, never stored in Git.
 - Dashboards are stored as JSON in Git and shipped by the `incidentlens-monitoring` chart. Alert rules will be added to the same chart in Milestone 2.6.
 - See [observability.md](observability.md).
+
+## Logging (Phase 2)
+
+```
+ services (JSON to stdout) ──► Alloy (reads via Kubernetes API) ──► Loki ──► Grafana (Explore, dashboard Logs row)
+ Kubernetes events ───────────►┘
+```
+
+- Services log **one JSON object per line** (`app/logging_config.py`), with one access-log line per request from `app/middleware.py`. Probe and `/metrics` requests are not logged. Locally, `LOG_FORMAT=text` keeps logs readable.
+- **Alloy** (one pod) collects logs from every pod in every namespace, plus **Kubernetes events**, through the Kubernetes API (no host access). Its permissions are reduced to pods, pod logs, namespaces and events.
+- **Loki** runs as a single pod, keeps logs for 2 days on the pod's disk, and is a Grafana data source.
+- Loki labels are kept few (`namespace`, `app`, `pod`, `container`); fields such as `level` and `status` are parsed at query time with `| json`.
+- See [logging.md](logging.md).
 
 ## Data design notes
 

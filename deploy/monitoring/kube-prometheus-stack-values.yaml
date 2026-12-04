@@ -80,6 +80,16 @@ grafana:
       folderAnnotation: grafana_folder
       provider:
         foldersFromFilesStructure: true
+  # Extra data sources besides Prometheus (which the stack adds itself).
+  additionalDataSources:
+    # Logs, stored by Loki (deploy/monitoring/loki-values.yaml).
+    - name: Loki
+      uid: loki
+      type: loki
+      access: proxy
+      url: http://loki.monitoring.svc:3100
+      jsonData:
+        maxLines: 1000
 
 # ---------- Supporting components ----------
 prometheusOperator:

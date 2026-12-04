@@ -2,5 +2,5 @@
 # Install: helm upgrade --install orders deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml ...
 image:
   repository: incidentlens-orders
-  tag: "0.3.0"
+  tag: "0.4.0"
 port: 8001

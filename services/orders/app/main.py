@@ -4,28 +4,24 @@ Run locally (from services/orders):
     uvicorn app.main:app --port 8001 --reload
 """
 
-import logging
-
 from fastapi import FastAPI, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.config import get_settings
-from app.metrics import MetricsMiddleware
+from app.logging_config import setup_logging
+from app.middleware import RequestMiddleware
 from app.models import HealthResponse, ReadyResponse
 from app.routes import router
 
 settings = get_settings()
 
-logging.basicConfig(
-    level=settings.log_level,
-    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
-)
+setup_logging(settings.log_level, settings.log_format, settings.service_name)
 
 app = FastAPI(
     title="IncidentLens Orders Service",
     version=settings.service_version,
 )
-app.add_middleware(MetricsMiddleware)
+app.add_middleware(RequestMiddleware)
 app.include_router(router)
 
 
