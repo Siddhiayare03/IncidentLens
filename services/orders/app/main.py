@@ -12,10 +12,12 @@ from app.logging_config import setup_logging
 from app.middleware import RequestMiddleware
 from app.models import HealthResponse, ReadyResponse
 from app.routes import router
+from app.tracing import configure_tracing, instrument_app
 
 settings = get_settings()
 
 setup_logging(settings.log_level, settings.log_format, settings.service_name)
+configure_tracing(settings)
 
 app = FastAPI(
     title="IncidentLens Orders Service",
@@ -23,6 +25,7 @@ app = FastAPI(
 )
 app.add_middleware(RequestMiddleware)
 app.include_router(router)
+instrument_app(app)
 
 
 @app.get("/health", response_model=HealthResponse, tags=["health"])

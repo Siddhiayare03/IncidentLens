@@ -47,6 +47,7 @@ With `LOG_FORMAT=json` (set by our Helm chart in Kubernetes), each line is one J
 - **`/health`, `/ready` and `/metrics` are not logged.** Kubernetes and Prometheus call them every few seconds; logging them buried the real lines.
 - uvicorn's own access log is switched off (`--no-access-log` in the Dockerfile), because our line replaces it. uvicorn's other messages (startup, errors) go through the same JSON formatter.
 - Errors with a traceback get an `exception` field holding the full traceback.
+- Lines written **during a request** also get `trace_id` and `span_id`, linking them to that request's trace in Tempo. In Grafana, a **View trace** link appears next to `TraceID` in the line's details. See [tracing.md](tracing.md).
 - Extra fields can be added in code with `logger.info("...", extra={"order_id": order.id})`.
 
 See the logs of one pod directly:

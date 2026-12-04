@@ -21,11 +21,25 @@ alloy:
     limits:
       memory: 256Mi
 
-  # The Alloy pipeline. Each block is a "component"; forward_to / targets connect them.
+  # Ports where Alloy receives traces from the services (OpenTelemetry protocol, OTLP).
+  extraPorts:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+
+  # The Alloy pipeline. Each block is a "component"; forward_to / targets / output connect them.
   #
+  # Logs:
   #   discovery.kubernetes ──► discovery.relabel ──► loki.source.kubernetes ──┐
   #                                                                           ├──► loki.write ──► Loki
   #                              loki.source.kubernetes_events ───────────────┘
+  # Traces:
+  #   services ──OTLP──► otelcol.receiver.otlp ──► otelcol.processor.batch ──► otelcol.exporter.otlp ──► Tempo
   configMap:
     content: |
       // 1. Find every pod in the cluster.
@@ -76,6 +90,38 @@ alloy:
       loki.write "default" {
         endpoint {
           url = "http://loki.monitoring.svc:3100/loki/api/v1/push"
+        }
+      }
+
+      // ---------- Traces ----------
+      // 6. Receive traces from the services over OTLP (gRPC on 4317, HTTP on 4318).
+      //    The services send to http://alloy.monitoring.svc:4318 (see the incidentlens-service chart).
+      otelcol.receiver.otlp "default" {
+        grpc {
+          endpoint = "0.0.0.0:4317"
+        }
+        http {
+          endpoint = "0.0.0.0:4318"
+        }
+        output {
+          traces = [otelcol.processor.batch.default.input]
+        }
+      }
+
+      // 7. Group spans into batches before sending: fewer, larger requests to Tempo.
+      otelcol.processor.batch "default" {
+        output {
+          traces = [otelcol.exporter.otlp.tempo.input]
+        }
+      }
+
+      // 8. Forward the traces to Tempo (OTLP gRPC, plain text inside the cluster).
+      otelcol.exporter.otlp "tempo" {
+        client {
+          endpoint = "tempo.monitoring.svc:4317"
+          tls {
+            insecure = true
+          }
         }
       }
 

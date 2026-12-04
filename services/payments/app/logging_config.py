@@ -6,12 +6,16 @@ LOG_FORMAT=json  (used in Kubernetes) writes one JSON object per line, e.g.
 LOG_FORMAT=text  (default, for running uvicorn on your PC) writes readable lines.
 
 Anything passed with logger.info(..., extra={"key": value}) becomes an extra JSON field.
+Lines written while a request is being traced also get "trace_id" and "span_id",
+which link the log line to its trace in Tempo.
 """
 
 import json
 import logging
 import sys
 from datetime import datetime, timezone
+
+from opentelemetry import trace
 
 # Attributes every LogRecord has. Anything else on a record came from `extra=`.
 # color_message: uvicorn's copy of the message with terminal colour codes; useless in Loki.
@@ -36,6 +40,11 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
+        # The span active right now (if any): the same IDs Tempo stores for the trace.
+        span_context = trace.get_current_span().get_span_context()
+        if span_context.is_valid:
+            entry["trace_id"] = format(span_context.trace_id, "032x")
+            entry["span_id"] = format(span_context.span_id, "016x")
         for key, value in vars(record).items():
             if key not in _STANDARD_ATTRS and not key.startswith("_"):
                 entry[key] = value

@@ -104,6 +104,19 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - Loki labels are kept few (`namespace`, `app`, `pod`, `container`); fields such as `level` and `status` are parsed at query time with `| json`.
 - See [logging.md](logging.md).
 
+## Tracing (Phase 2)
+
+```
+ services (OpenTelemetry, OTLP/HTTP :4318) ──► Alloy (batch) ──► Tempo ──► Grafana (Explore, dashboard Traces row)
+```
+
+- `app/tracing.py` creates one **server span** per request (automatic FastAPI instrumentation; probes and `/metrics` skipped). `app/routes.py` adds one **custom span** per service: `orders.create`, `payments.process`, `inventory.update_stock`.
+- Tracing is off by default (`TRACING_ENABLED=false`) and switched on by the Helm chart, so local runs and tests never try to send anything.
+- Services send to **Alloy**, not directly to Tempo (collector pattern): the storage can change without touching application code.
+- **Tempo** runs as a single pod and keeps traces for 2 days on the pod's disk.
+- **Logs ↔ traces:** JSON log lines written during a request carry `trace_id` / `span_id`. Grafana turns them into links in both directions.
+- See [tracing.md](tracing.md).
+
 ## Data design notes
 
 - **IDs** for orders and payments are random UUIDs, created by the service.

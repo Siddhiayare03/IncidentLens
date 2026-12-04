@@ -2,7 +2,7 @@
 
 This guide covers how IncidentLens measures the health of its services with **Prometheus**, shows it in **Grafana**, and routes alerts through **Alertmanager**. Everything runs on the local kind cluster.
 
-Logs are covered in [logging.md](logging.md). Traces (OpenTelemetry) and custom alert rules are added in later milestones.
+Logs are covered in [logging.md](logging.md) and traces in [tracing.md](tracing.md). Custom alert rules are added in Milestone 2.6.
 
 ## Concepts in plain English
 
@@ -195,6 +195,8 @@ Then go to **Dashboards → IncidentLens → IncidentLens: Service Overview**.
 | Memory used vs limit | How close is each container to being OOMKilled? |
 | CPU throttling | Is the container being slowed down by its CPU limit? |
 | Orders / Payments / Stock | Business activity |
+| Logs (Loki) row | Log volume by level, latest warnings/errors, Kubernetes events ([logging.md](logging.md)) |
+| Traces (Tempo) row | Recent traces and failed requests ([tracing.md](tracing.md)) |
 
 The kube-prometheus-stack also installs ready-made dashboards for Kubernetes itself (e.g. *Kubernetes / Compute Resources / Namespace (Pods)*).
 

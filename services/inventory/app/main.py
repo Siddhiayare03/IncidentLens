@@ -13,11 +13,13 @@ from app.middleware import RequestMiddleware
 from app.metrics import STOCK_LEVEL
 from app.models import HealthResponse, ReadyResponse
 from app.routes import router
+from app.tracing import configure_tracing, instrument_app
 from app.storage import get_store
 
 settings = get_settings()
 
 setup_logging(settings.log_level, settings.log_format, settings.service_name)
+configure_tracing(settings)
 
 app = FastAPI(
     title="IncidentLens Inventory Service",
@@ -25,6 +27,7 @@ app = FastAPI(
 )
 app.add_middleware(RequestMiddleware)
 app.include_router(router)
+instrument_app(app)
 
 # Publish the starting stock levels so they appear in Prometheus before any update.
 for _item in get_store().list_all():

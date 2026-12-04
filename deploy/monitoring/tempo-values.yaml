@@ -1,0 +1,40 @@
+# Settings for Grafana Tempo (trace storage) on the local kind cluster.
+# Chart: oci://ghcr.io/grafana-community/helm-charts/tempo 3.2.1 (Tempo 3.1.1)
+# Like Loki, the Tempo chart moved from grafana/ to grafana-community/ in 2026.
+#
+# Install (see docs/tracing.md):
+#   helm upgrade --install tempo oci://ghcr.io/grafana-community/helm-charts/tempo
+#     --version 3.2.1 -n monitoring -f deploy/monitoring/tempo-values.yaml ...
+
+tempo:
+  # Don't send anonymous usage statistics to Grafana Labs.
+  reportingEnabled: false
+  # Keep traces for 2 days (same as metrics and logs).
+  retention: 48h
+
+  # Only accept OpenTelemetry (OTLP). The chart also opens Jaeger ports by default,
+  # which nothing here uses. Alloy sends traces to Tempo over OTLP gRPC (port 4317).
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+        http:
+          endpoint: "0.0.0.0:4318"
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+
+# No persistent disk (chart default): traces are stored on the pod's own disk
+# and lost if Tempo restarts. Fine locally, like Prometheus and Loki.
+persistence:
+  enabled: false

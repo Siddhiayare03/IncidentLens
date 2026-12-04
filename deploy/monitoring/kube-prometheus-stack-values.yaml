@@ -90,6 +90,32 @@ grafana:
       url: http://loki.monitoring.svc:3100
       jsonData:
         maxLines: 1000
+        # Log -> trace: turn the trace_id in a JSON log line into a link that opens the trace in Tempo.
+        # ($$ is how Grafana provisioning files write a literal $.)
+        derivedFields:
+          - name: TraceID
+            matcherRegex: '"trace_id": "(\w+)"'
+            datasourceUid: tempo
+            url: "$${__value.raw}"
+            urlDisplayLabel: "View trace"
+    # Traces, stored by Tempo (deploy/monitoring/tempo-values.yaml).
+    - name: Tempo
+      uid: tempo
+      type: tempo
+      access: proxy
+      url: http://tempo.monitoring.svc:3200
+      jsonData:
+        # Trace -> logs: from any span, open the Loki log lines that carry the same trace_id.
+        tracesToLogsV2:
+          datasourceUid: loki
+          spanStartTimeShift: "-5m"
+          spanEndTimeShift: "5m"
+          customQuery: true
+          query: '{namespace="incidentlens"} | json | trace_id="$${__trace.traceId}"'
+        nodeGraph:
+          enabled: true
+        lokiSearch:
+          datasourceUid: loki
 
 # ---------- Supporting components ----------
 prometheusOperator:

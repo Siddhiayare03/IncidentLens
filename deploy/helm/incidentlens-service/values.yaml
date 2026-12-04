@@ -20,6 +20,9 @@ env:
   LOG_LEVEL: "INFO"
   # One JSON object per log line, so Loki can read fields such as level and status.
   LOG_FORMAT: "json"
+  # Send traces (OpenTelemetry, OTLP over HTTP) to Alloy, which forwards them to Tempo.
+  TRACING_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://alloy.monitoring.svc:4318"
 
 # requests = guaranteed amount; limits = maximum allowed.
 # Above the memory limit the container is killed (OOMKilled);

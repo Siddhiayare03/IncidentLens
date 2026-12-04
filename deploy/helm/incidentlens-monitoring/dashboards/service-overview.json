@@ -36,6 +36,17 @@
           "value": "loki"
         },
         "hide": 0
+      },
+      {
+        "name": "tempo_datasource",
+        "label": "Traces data source",
+        "type": "datasource",
+        "query": "tempo",
+        "current": {
+          "text": "Tempo",
+          "value": "tempo"
+        },
+        "hide": 0
       }
     ]
   },
@@ -908,6 +919,93 @@
           "expr": "{job=\"loki.source.kubernetes_events\", namespace=\"incidentlens\"} | json | line_format \"{{.type}} {{.reason}} {{.kind}}/{{.name}}: {{.msg}}\"",
           "refId": "A",
           "queryType": "range"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Traces (Tempo)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 63
+      },
+      "id": 20,
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Recent traces",
+      "description": "The latest requests, one row per trace. Click a trace ID to see its spans (request span + custom business span).",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo_datasource}"
+      },
+      "id": 21,
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 64
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo_datasource}"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "query": "{resource.service.namespace=\"incidentlens\"}",
+          "limit": 20,
+          "tableType": "traces"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Failed requests",
+      "description": "Traces whose request ended with HTTP 4xx or 5xx. Open one to see where it failed, then 'Logs for this span' to read its log lines.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo_datasource}"
+      },
+      "id": 22,
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 64
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo_datasource}"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "query": "{resource.service.namespace=\"incidentlens\" && span.http.status_code >= 400}",
+          "limit": 20,
+          "tableType": "traces"
         }
       ]
     }

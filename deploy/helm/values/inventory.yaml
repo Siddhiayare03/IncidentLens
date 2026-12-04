@@ -2,5 +2,5 @@
 # Install: helm upgrade --install inventory deploy/helm/incidentlens-service -f deploy/helm/values/inventory.yaml ...
 image:
   repository: incidentlens-inventory
-  tag: "0.4.0"
+  tag: "0.5.0"
 port: 8003
