@@ -1,11 +1,13 @@
 # IncidentLens
 
+[![CI](https://github.com/Siddhiayare03/IncidentLens/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/Siddhiayare03/IncidentLens/actions/workflows/ci.yaml)
+
 IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, investigating them, finding their root cause (RCA), and fixing them safely once a human approves.
 
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
-> **Current status: Phase 2, Kubernetes and Observability (in progress).**
-> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki and every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. CI/CD, incident management and AI come next.
+> **Current status: Phase 3, CI/CD and GitOps (in progress).**
+> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions. Image publishing, GitOps deployment (Argo CD), incident management and AI come next.
 
 ## Services
 
@@ -25,6 +27,7 @@ See [docs/architecture.md](docs/architecture.md) for how the services are design
 IncidentLens/
 ├── README.md                 This file
 ├── CLAUDE.md                 Project instructions for Claude Code
+├── .github/workflows/ci.yaml CI: tests, Helm and alert-rule checks, Docker builds
 ├── docs/
 │   ├── architecture.md       Architecture notes
 │   ├── kubernetes.md         Step-by-step local Kubernetes guide
@@ -32,7 +35,8 @@ IncidentLens/
 │   ├── observability.md      Prometheus, Grafana, Alertmanager
 │   ├── alerts.md             Alert rules, tests and runbooks
 │   ├── logging.md            Structured logs, Loki, Alloy, LogQL
-│   └── tracing.md            OpenTelemetry traces, Tempo, TraceQL
+│   ├── tracing.md            OpenTelemetry traces, Tempo, TraceQL
+│   └── ci-cd.md              GitHub Actions: what CI checks, pull request workflow
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
 │   ├── helm/
@@ -234,6 +238,20 @@ Every request becomes a **trace**: a timed tree of steps (the request itself, pl
 
 Full guide, including installation, TraceQL examples and troubleshooting: **[docs/tracing.md](docs/tracing.md)**.
 
+## 9. Continuous Integration
+
+Every push to `main` and every pull request runs `.github/workflows/ci.yaml` on GitHub Actions: the tests of all three services, Helm chart checks, the alert-rule tests and the Docker builds (the badge at the top shows the latest result). Make changes on a branch, open a pull request, and merge when all checks are green:
+
+```powershell
+git switch -c my-change
+git add .; git commit -m "Describe the change"
+git push -u origin my-change
+gh pr create --fill
+gh pr checks --watch
+```
+
+Full guide, including reading results and fixing a failed run: **[docs/ci-cd.md](docs/ci-cd.md)**.
+
 ## Configuration
 
 Settings are read from environment variables. For local runs they can also come from a `.env` file in the service folder:
@@ -268,8 +286,8 @@ Settings are checked when the service starts: an invalid value stops the service
 ## Roadmap
 
 1. Local Application Foundation ✅
-2. **Kubernetes and Observability** (local cluster, Helm, Prometheus, Grafana, Loki, tracing and alert rules done)
-3. CI/CD and GitOps
+2. Kubernetes and Observability ✅
+3. **CI/CD and GitOps** (current: CI done; image registry, Argo CD and Discord next)
 4. SRE and Incident Management
 5. AI Investigation Engine
 6. Evaluation and Controlled Remediation
