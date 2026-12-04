@@ -196,4 +196,4 @@ gh run rerun --failed                # run only the failed jobs again
 
 ## Cost
 
-The repository is public, so GitHub Actions minutes are free and unlimited (on GitHub's standard runners), and GHCR storage and downloads are free for public packages. Each image is about 70 MB.
+The repository is public, so GitHub Actions minutes are free and unlimited (on GitHub's standard runners), and GHCR storage and downloads are free for public packages. Each image is about 53 MB to download (226 MB once unpacked).
