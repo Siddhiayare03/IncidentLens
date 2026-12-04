@@ -75,7 +75,9 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 
-# Keep example Terraform variable files
+# Variable files can hold secrets: keep only example ones
+*.tfvars
+*.tfvars.json
 !*.example.tfvars
 
 # ---------- Kubernetes ----------

@@ -1,0 +1,110 @@
+# Continuous Integration: checks every change before it reaches main.
+# Guide: docs/ci-cd.md
+#
+# Runs on: every push to main, every pull request, and on demand (Actions tab → CI → Run workflow).
+# The four jobs run in parallel; a pull request should only be merged when all are green.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: the jobs only need to read the code.
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 1. pytest for each service, in its own folder (like running `pytest` locally).
+  test:
+    name: Tests (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false          # one failing service doesn't cancel the others
+      matrix:
+        service: [orders, payments, inventory]
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip            # reuse downloaded packages between runs
+          cache-dependency-path: services/${{ matrix.service }}/requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run tests
+        run: pytest -v
+
+  # 2. Helm charts: lint and render, once per service values file.
+  helm:
+    name: Helm charts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: v4.2.2       # same version as on the development PC
+      - name: Lint and render incidentlens-service for each service
+        run: |
+          for svc in orders payments inventory; do
+            echo "::group::$svc"
+            helm lint deploy/helm/incidentlens-service -f deploy/helm/values/$svc.yaml
+            helm template $svc deploy/helm/incidentlens-service -f deploy/helm/values/$svc.yaml -n incidentlens > /dev/null
+            echo "::endgroup::"
+          done
+      - name: Lint and render incidentlens-monitoring
+        run: |
+          helm lint deploy/helm/incidentlens-monitoring
+          helm template incidentlens-monitoring deploy/helm/incidentlens-monitoring -n monitoring > /dev/null
+
+  # 3. Alert rules: syntax check and unit tests (see docs/alerts.md).
+  alert-rules:
+    name: Alert rules (promtool)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PROMETHEUS_IMAGE: prom/prometheus:v3.16.0   # same version as in the cluster
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check rules
+        run: >-
+          docker run --rm -v "$PWD/deploy/helm/incidentlens-monitoring:/work" -w /work/tests
+          --entrypoint promtool "$PROMETHEUS_IMAGE" check rules ../rules/incidentlens-alerts.yaml
+      - name: Test rules
+        run: >-
+          docker run --rm -v "$PWD/deploy/helm/incidentlens-monitoring:/work" -w /work/tests
+          --entrypoint promtool "$PROMETHEUS_IMAGE" test rules incidentlens-alerts.test.yaml
+
+  # 4. Docker images: prove each Dockerfile builds. Nothing is pushed yet (Milestone 3.2).
+  docker:
+    name: Docker build (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [orders, payments, inventory]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: services/${{ matrix.service }}
+          push: false
+          tags: incidentlens-${{ matrix.service }}:ci
+          # Reuse unchanged image layers from earlier runs (GitHub Actions cache).
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
