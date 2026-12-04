@@ -3,5 +3,5 @@
 # Install: helm upgrade --install orders deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml ...
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-orders
-  tag: "sha-7d26453"
+  tag: "sha-8f31a6f"
 port: 8001

@@ -3,5 +3,5 @@
 # Install: helm upgrade --install payments deploy/helm/incidentlens-service -f deploy/helm/values/payments.yaml ...
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-payments
-  tag: "sha-7d26453"
+  tag: "sha-8f31a6f"
 port: 8002
