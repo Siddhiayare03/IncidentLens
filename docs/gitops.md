@@ -200,4 +200,7 @@ The first GitOps deploys and drills (2026-12-04, local kind cluster):
 | Self-heal | `kubectl scale deployment orders --replicas=3` undone in ~2 s |
 | Pause / resume | Paused app kept a manual change (OutOfSync); re-applying its file restored Git's state in ~2 s |
 | First GitOps deploy (merge of PR #5) | Merge → CI checks done in 33 s → images pushed at 1 min 42 s → bot commit `Deploy sha-8f31a6f` at 1 min 46 s → Argo CD rolled out the three services between 3 min 10 s and 5 min 22 s (each app checks GitHub at its own moment, every 2–3 min) |
-| Alerts during the rollout | None fired (rolling update: a new pod is ready before the old one stops) |
+| Second deploy (merge of PR #6) | Bot commit at 1 min 39 s; all pods on `sha-7d26453` at 7 min 55 s (waiting for Argo CD's next check is most of it) |
+| Rollback: `git revert` of the bot's deploy commit, pushed to `main` | No CI run; all three services back on `sha-8f31a6f` 3 min 47 s after the push. Kubernetes reused the previous ReplicaSets |
+| Roll forward: revert of the revert + **Refresh** annotation | All pods on `sha-7d26453` 19 s after the push |
+| Alerts during the rollout | None fired (rolling update: a new pod is ready before the old one stops). `KubePodNotReady` and the CPU-throttling alerts go Pending for 1–2 minutes after each rollout, then clear |
