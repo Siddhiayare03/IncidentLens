@@ -1,25 +1,30 @@
 # Continuous Integration: checks every change before it reaches main.
 # Guide: docs/ci-cd.md
 #
-# Runs on: every push to main, every pull request, and on demand (Actions tab → CI → Run workflow).
-# The four jobs run in parallel; a pull request should only be merged when all are green.
+# Runs on: every push to main, every version tag (v1.2.3), every pull request,
+# and on demand (Actions tab → CI → Run workflow).
+# Tests, Helm and alert-rule checks run in parallel; the Docker image job runs after they pass.
+# Images are pushed to GHCR only from main and from version tags, never from pull requests.
 
 name: CI
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
-# Least privilege: the jobs only need to read the code.
+# Least privilege: by default jobs can only read the code.
+# The Docker image job adds packages: write for itself.
 permissions:
   contents: read
 
-# A newer push to the same branch cancels the run that is still going.
+# On pull requests, a newer push cancels the run that is still going.
+# On main and tags every run finishes, so every commit gets its image.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # 1. pytest for each service, in its own folder (like running `pytest` locally).
@@ -87,24 +92,102 @@ jobs:
           docker run --rm -v "$PWD/deploy/helm/incidentlens-monitoring:/work" -w /work/tests
           --entrypoint promtool "$PROMETHEUS_IMAGE" test rules incidentlens-alerts.test.yaml
 
-  # 4. Docker images: prove each Dockerfile builds. Nothing is pushed yet (Milestone 3.2).
+  # 4. Docker images: build, scan, and (main / version tags only) push to GHCR.
+  #    Tags: sha-<7 chars> for every commit on main; 1.2.3 for a Git tag v1.2.3. Never "latest".
   docker:
-    name: Docker build (${{ matrix.service }})
+    name: Docker image (${{ matrix.service }})
+    needs: [test, helm, alert-rules]   # only build images from code that passed the checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write                  # push to GHCR with the automatic GITHUB_TOKEN
     strategy:
       fail-fast: false
       matrix:
         service: [orders, payments, inventory]
+    env:
+      # Push only for a push event (main or a v* tag); pull requests just build and scan.
+      PUBLISH: ${{ github.event_name == 'push' }}
+      TRIVY_IMAGE: aquasec/trivy:0.77.0
     steps:
       - uses: actions/checkout@v7
+
+      - name: Image name
+        id: image
+        # GHCR names must be lowercase: Siddhiayare03 -> siddhiayare03.
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/incidentlens-${{ matrix.service }}" >> "$GITHUB_OUTPUT"
+
+      - name: Check release version matches the code
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          code=$(grep -oP 'service_version: str = "\K[^"]+' services/${{ matrix.service }}/app/config.py)
+          chart=$(grep -oP '^appVersion: "\K[^"]+' deploy/helm/incidentlens-service/Chart.yaml)
+          echo "tag=$version service_version=$code chart appVersion=$chart"
+          if [ "$version" != "$code" ] || [ "$version" != "$chart" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match service_version ($code) and Chart appVersion ($chart)"
+            exit 1
+          fi
+
+      - name: Image tags and labels
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+          flavor: latest=false
+          tags: |
+            type=sha,format=short
+            type=semver,pattern={{version}}
+
       - uses: docker/setup-buildx-action@v4
+
       - name: Build image
         uses: docker/build-push-action@v7
         with:
           context: services/${{ matrix.service }}
-          push: false
-          tags: incidentlens-${{ matrix.service }}:ci
+          load: true                   # keep the image in the runner's Docker for the scan
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           # Reuse unchanged image layers from earlier runs (GitHub Actions cache).
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Vulnerability scan (Trivy, report only)
+        run: |
+          image="${{ fromJSON(steps.meta.outputs.json).tags[0] }}"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --scanners vuln --severity HIGH,CRITICAL --no-progress --exit-code 0 "$image" | tee trivy.txt
+          {
+            echo "### Trivy: ${{ matrix.service }} (HIGH and CRITICAL)"
+            echo '```'
+            cat trivy.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log in to GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image (with SBOM)
+        if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: services/${{ matrix.service }}
+          push: true
+          sbom: true                   # attach the list of packages inside the image
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+
+      - name: Published
+        if: env.PUBLISH == 'true'
+        run: |
+          {
+            echo "### Published ${{ matrix.service }}"
+            echo '${{ steps.meta.outputs.tags }}' | sed 's/^/- `/; s/$/`/'
+          } >> "$GITHUB_STEP_SUMMARY"

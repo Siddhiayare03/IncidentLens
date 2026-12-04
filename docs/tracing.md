@@ -128,8 +128,6 @@ helm upgrade --install incidentlens-monitoring deploy/helm/incidentlens-monitori
 ### 4. Services (version 0.5.0, tracing on)
 
 ```powershell
-foreach ($s in 'orders','payments','inventory') { docker build -t "incidentlens-${s}:0.5.0" "services\$s" }
-kind load docker-image incidentlens-orders:0.5.0 incidentlens-payments:0.5.0 incidentlens-inventory:0.5.0 --name incidentlens
 foreach ($s in 'orders','payments','inventory') { helm upgrade --install $s deploy/helm/incidentlens-service -f "deploy/helm/values/$s.yaml" -n incidentlens --kube-context kind-incidentlens --wait }
 ```
 

@@ -112,10 +112,10 @@ A rollback doesn't delete history: it creates a **new** revision (3) that is a c
 
 ## Deploy a new version of a service
 
+CI builds and publishes the image ([ci-cd.md](ci-cd.md#images-and-tags)); you only change the tag:
+
 ```powershell
-docker build -t incidentlens-orders:0.3.1 services\orders
-kind load docker-image incidentlens-orders:0.3.1 --name incidentlens
-# edit deploy/helm/values/orders.yaml -> tag: "0.3.1"
+# edit deploy/helm/values/orders.yaml -> tag: "sha-1a2b3c4" (a commit on main) or "0.6.0" (a release)
 helm upgrade --install orders deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml -n incidentlens --kube-context kind-incidentlens --wait
 ```
 

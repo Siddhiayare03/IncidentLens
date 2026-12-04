@@ -1,6 +1,6 @@
 # CI/CD: GitHub Actions
 
-This guide covers how every change to IncidentLens is checked automatically by **GitHub Actions** before it reaches `main`.
+This guide covers how every change to IncidentLens is checked automatically by **GitHub Actions** before it reaches `main`, and how the container images are published.
 
 Repository: https://github.com/Siddhiayare03/IncidentLens
 
@@ -8,8 +8,8 @@ Phase 3 builds this up step by step:
 
 | Milestone | Adds |
 |---|---|
-| **3.1 (this page)** | CI: tests, Helm checks, alert-rule tests and Docker builds on every push and pull request |
-| 3.2 | Images pushed to the GitHub Container Registry (GHCR) with version tags |
+| 3.1 ✅ | CI: tests, Helm checks, alert-rule tests and Docker builds on every push and pull request |
+| 3.2 ✅ | Images scanned and pushed to the GitHub Container Registry (GHCR) with traceable tags |
 | 3.3 | Argo CD deploys from Git (GitOps) |
 | 3.4 | Alerts sent to Discord |
 
@@ -25,28 +25,112 @@ Phase 3 builds this up step by step:
 | **Matrix** | Runs the same job several times with different values, e.g. once per service |
 | **Pull request (PR)** | A request to merge a branch into `main`. CI results appear on it, so you see ❌ or ✅ before merging |
 | **Status check** | The ✅ / ❌ that a job reports on a commit or pull request |
+| **Container registry** | An online store for images. Clusters download (*pull*) images from it. We use **GHCR**, GitHub's registry |
+| **Image tag** | The version label after the `:` in `ghcr.io/siddhiayare03/incidentlens-orders:0.5.0` |
+| **Git tag** | A permanent name for one commit, e.g. `v0.5.0`. Used to mark releases |
+| **CVE** | A publicly known security vulnerability in a software package |
+| **SBOM** | Software Bill of Materials: the list of every package inside an image |
 
 ## What CI checks
 
-File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every pull request, and on demand.
+File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every version tag (`v1.2.3`), every pull request, and on demand.
 
 | Job | What it does | Same as locally |
 |---|---|---|
 | **Tests (orders / payments / inventory)** | Installs Python 3.12 and the service's packages, runs pytest | `cd services\orders; pytest` |
 | **Helm charts** | `helm lint` + `helm template` for both charts, with each service's values | [helm.md](helm.md) |
 | **Alert rules (promtool)** | `promtool check rules` + `promtool test rules` | [alerts.md](alerts.md#test-the-rules-promtool) |
-| **Docker build (orders / payments / inventory)** | Builds each image (not pushed anywhere yet) | `docker build services\orders` |
+| **Docker image (orders / payments / inventory)** | Builds each image, scans it with Trivy, and (only on `main` and version tags) pushes it to GHCR. Runs after the checks above pass | `docker build services\orders` |
 
-That is 8 jobs in total, all in parallel: a run takes about 1–2 minutes.
+That is 8 jobs in total. The 5 checks run in parallel, then the 3 image jobs: a run takes about 2–3 minutes.
 
 Design notes:
 
-- **Least privilege:** `permissions: contents: read`. The workflow can only read the code; it can't change the repository or publish anything.
-- **No secrets** are used by CI.
+- **Least privilege:** `permissions: contents: read` for every job; only the Docker image job also gets `packages: write`, to push images.
+- **No stored secrets:** pushing to GHCR uses `GITHUB_TOKEN`, a token GitHub creates for each run and throws away afterwards.
+- **Images only from checked code:** the image jobs `need` the test, Helm and alert-rule jobs, so a failing test means no image.
 - **Pinned tool versions** (Python 3.12, Helm v4.2.2, Prometheus v3.16.0) match the development PC, so "works on my machine" also means "works in CI".
 - **Caching:** pip packages and Docker layers are cached between runs, so later runs are faster.
 - **`fail-fast: false`:** if one service's tests fail, the others still finish, so you see every problem at once.
-- **`concurrency`:** a new push to the same branch cancels the old, now outdated run.
+- **`concurrency`:** on a pull request, a new push cancels the old, now outdated run. On `main` and tags every run finishes, so every commit gets its image.
+
+## Images and tags
+
+CI publishes one image per service:
+
+| Service | Image |
+|---|---|
+| Orders | `ghcr.io/siddhiayare03/incidentlens-orders` |
+| Payments | `ghcr.io/siddhiayare03/incidentlens-payments` |
+| Inventory | `ghcr.io/siddhiayare03/incidentlens-inventory` |
+
+They are listed on the repository page under **Packages**, with all their tags.
+
+| Event | Pushed? | Tags | Example |
+|---|---|---|---|
+| Pull request | No (build and scan only) | – | – |
+| Push to `main` (e.g. a merged pull request) | Yes | `sha-<first 7 characters of the commit>` | `sha-d9910fa` |
+| Git tag `v1.2.3` | Yes | `1.2.3` and `sha-…` | `0.5.0` |
+
+- **`sha-…` tags** say exactly which commit is inside an image: `git show d9910fa` shows the code. Argo CD deploys these from Milestone 3.3.
+- **Version tags** are for releases people talk about ("payments 0.5.0").
+- **There is no `latest` tag, on purpose.** "latest" silently points to a different image after every build, so you can't tell what is running or roll back reliably. During an incident, "which version is running?" must have an exact answer.
+
+### Release a version
+
+1. Make sure `service_version` in each `services/<service>/app/config.py` and `appVersion` in `deploy/helm/incidentlens-service/Chart.yaml` already say the new version, and that this is merged to `main`.
+2. Tag the commit on `main` and push the tag:
+
+```powershell
+git switch main
+git pull
+git tag -a v0.6.0 -m "Release 0.6.0"
+git push origin v0.6.0
+gh run watch
+```
+
+- `git tag -a` creates an *annotated* tag (it records who tagged and when).
+- CI first checks that the tag matches the version in the code. If not, it fails with `Tag v0.6.0 does not match service_version (...)` and nothing is pushed.
+- Tags are meant to be permanent: don't move or reuse one. To fix a bad release, release the next version.
+
+### Use an image
+
+Anyone can download (pull) a public image, without logging in:
+
+```powershell
+docker pull ghcr.io/siddhiayare03/incidentlens-orders:0.5.0
+docker run -d --rm --name orders -p 8001:8001 ghcr.io/siddhiayare03/incidentlens-orders:0.5.0
+Invoke-RestMethod http://localhost:8001/health
+docker stop orders
+```
+
+The kind cluster pulls them the same way: the values files in `deploy/helm/values/` point to GHCR. To try code that isn't pushed yet, see [kubernetes.md, step 2](kubernetes.md#2-images).
+
+### Package visibility (once per new package)
+
+GitHub creates new packages as **private**, even in a public repository, and has no command to change that. After an image is pushed for the first time:
+
+Profile picture → **Your profile** → **Packages** → the package → **Package settings** → **Danger Zone** → **Change visibility** → **Public**.
+
+Until then, the cluster fails with `ImagePullBackOff` (403 / unauthorized).
+
+### Vulnerability scan (Trivy)
+
+Each image job scans its image with [Trivy](https://trivy.dev) for known vulnerabilities (CVEs) rated HIGH or CRITICAL. The results appear on the run's **Summary** page (Actions → the run → scroll down), one table per service.
+
+- The scan **reports only**: it doesn't fail the build. Many findings are in the base image (Debian packages) and have no fix yet. Rebuilding later picks up fixes as the `python:3.12-slim` image is updated.
+- Trivy runs from its official image with a pinned version (`aquasec/trivy:0.77.0`), not a third-party Action, to keep the pipeline's supply chain small.
+- Run the same scan on your PC: `docker run --rm -v //var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image --severity HIGH,CRITICAL ghcr.io/siddhiayare03/incidentlens-orders:0.5.0`
+
+### SBOM
+
+Pushed images carry an SBOM (list of every package inside) next to them in the registry. Read it with:
+
+```powershell
+docker buildx imagetools inspect ghcr.io/siddhiayare03/incidentlens-orders:0.5.0 --format "{{ json .SBOM }}"
+```
+
+On the package page, GitHub also lists an extra "unknown/unknown" platform for each tag: that is the SBOM attachment, not a broken image.
 
 ## The everyday workflow
 
@@ -103,10 +187,13 @@ gh run rerun --failed                # run only the failed jobs again
 | Tests | A test failed or a package is missing from `requirements*.txt` | Run `pytest` in that service's folder; add the missing package to its requirements file |
 | Helm charts | YAML/template mistake | `helm lint deploy/helm/incidentlens-service -f deploy/helm/values/<service>.yaml` |
 | Alert rules | A rule changed and its test no longer matches | Run promtool as in [alerts.md](alerts.md#test-the-rules-promtool); read the `exp:` / `got:` lines |
-| Docker build | A Dockerfile mistake or a package that won't install | `docker build services\<service>` |
+| Docker image: build | A Dockerfile mistake or a package that won't install | `docker build services\<service>` |
+| Docker image: `Check release version` | The Git tag differs from `service_version` / `appVersion` | Fix the versions in a pull request, merge, then tag the new commit with the next version |
+| Docker image: `denied: permission_denied` / `403` on push | The job lacks `packages: write`, or the package belongs to another repository | Check `permissions:` in `ci.yaml`; in the package settings, under **Manage Actions access**, give this repository **Write** |
+| Docker image jobs are **skipped** | A check they `need` failed | Fix the failing check first |
 | Job never starts / "workflow file issue" | Invalid YAML in `ci.yaml` | The Actions tab shows the line number |
 | `refusing to allow an OAuth App to create or update workflow` when pushing | Your `gh` login lacks the `workflow` scope | `gh auth refresh -s workflow` |
 
 ## Cost
 
-The repository is public, so GitHub Actions minutes are free and unlimited (on GitHub's standard runners).
+The repository is public, so GitHub Actions minutes are free and unlimited (on GitHub's standard runners), and GHCR storage and downloads are free for public packages. Each image is about 70 MB.

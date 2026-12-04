@@ -58,16 +58,19 @@ NAME                         STATUS   ROLES           AGE   VERSION
 incidentlens-control-plane   Ready    control-plane   44s   v1.37.0
 ```
 
-## 2. Build the images and load them into the cluster
+## 2. Images
 
-The cluster can't see images on your PC's Docker, so they must be copied in:
+Nothing to do: CI publishes the images to the GitHub Container Registry, and the values files point there (`ghcr.io/siddhiayare03/incidentlens-<service>`, tag `0.5.0`). The cluster downloads them the first time a pod starts. See [ci-cd.md](ci-cd.md#images-and-tags).
+
+**Testing code that isn't pushed yet** (or working offline)? Build the image on your PC and copy it into the cluster with a tag of your own, then deploy with that tag:
 
 ```powershell
-docker build -t incidentlens-orders:0.5.0 services\orders
-docker build -t incidentlens-payments:0.5.0 services\payments
-docker build -t incidentlens-inventory:0.5.0 services\inventory
-kind load docker-image incidentlens-orders:0.5.0 incidentlens-payments:0.5.0 incidentlens-inventory:0.5.0 --name incidentlens
+docker build -t ghcr.io/siddhiayare03/incidentlens-orders:dev services\orders
+kind load docker-image ghcr.io/siddhiayare03/incidentlens-orders:dev --name incidentlens
+helm upgrade --install orders deploy/helm/incidentlens-service -f deploy/helm/values/orders.yaml --set image.tag=dev -n incidentlens --kube-context kind-incidentlens --wait
 ```
+
+The cluster can't see images in your PC's Docker, so `kind load` copies one in. Because the image is already there, Kubernetes doesn't try to download it (`pullPolicy: IfNotPresent`).
 
 ## 3. Deploy with Helm
 
@@ -163,7 +166,7 @@ This deletes the cluster and everything in it. Your files and Docker images are 
 
 | Problem | Cause | Fix |
 |---|---|---|
-| `ErrImagePull` / `ImagePullBackOff` | The image wasn't loaded into kind, or the tag in the YAML doesn't match | Run the `kind load docker-image ...` step with the exact tag |
+| `ErrImagePull` / `ImagePullBackOff` | The tag doesn't exist in GHCR (check the repository's **Packages**), the package is private, or a locally built tag wasn't loaded into kind | Use a published tag; make the package public ([ci-cd.md](ci-cd.md#images-and-tags)); or run `kind load docker-image ...` with the exact tag |
 | `CrashLoopBackOff` | The container starts and then exits | `kubectl logs <pod> --previous` shows the error (e.g. an invalid `LOG_LEVEL`) |
 | `OOMKilled` in `describe pod` | The container used more than 128 MiB | Increase `limits.memory`, or find the memory leak |
 | Pod `0/1 READY` | The readiness probe is failing | `kubectl describe pod <name>` → check the Events section |

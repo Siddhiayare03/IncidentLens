@@ -205,14 +205,13 @@ See **[docs/kubernetes.md](docs/kubernetes.md)** for the full guide: it explains
 
 ```powershell
 kind create cluster --config deploy/kind/kind-config.yaml
-kind load docker-image incidentlens-orders:0.5.0 incidentlens-payments:0.5.0 incidentlens-inventory:0.5.0 --name incidentlens
 # Install the monitoring stack first (it creates the Grafana password and ServiceMonitor type):
 # see docs/observability.md, "Install the monitoring stack", steps 1-3.
 foreach ($s in 'orders','payments','inventory') { helm upgrade --install $s deploy/helm/incidentlens-service -f "deploy/helm/values/$s.yaml" -n incidentlens --create-namespace --kube-context kind-incidentlens --wait }
 kubectl --context kind-incidentlens -n incidentlens get pods
 ```
 
-The `foreach` line runs the same `helm` command once per service. [docs/helm.md](docs/helm.md) explains Helm, upgrades and rollbacks.
+The `foreach` line runs the same `helm` command once per service. The cluster downloads the images from the GitHub Container Registry (`ghcr.io/siddhiayare03/incidentlens-<service>`), where CI publishes them. [docs/helm.md](docs/helm.md) explains Helm, upgrades and rollbacks.
 
 ## 6. Monitoring
 
@@ -250,7 +249,9 @@ gh pr create --fill
 gh pr checks --watch
 ```
 
-Full guide, including reading results and fixing a failed run: **[docs/ci-cd.md](docs/ci-cd.md)**.
+Images are published to GHCR by CI: every commit on `main` as `sha-<commit>`, and every release tag `v1.2.3` as `1.2.3` (never `latest`).
+
+Full guide, including releasing a version and fixing a failed run: **[docs/ci-cd.md](docs/ci-cd.md)**.
 
 ## Configuration
 
@@ -287,7 +288,7 @@ Settings are checked when the service starts: an invalid value stops the service
 
 1. Local Application Foundation ✅
 2. Kubernetes and Observability ✅
-3. **CI/CD and GitOps** (current: CI done; image registry, Argo CD and Discord next)
+3. **CI/CD and GitOps** (current: CI and image publishing done; Argo CD and Discord next)
 4. SRE and Incident Management
 5. AI Investigation Engine
 6. Evaluation and Controlled Remediation
