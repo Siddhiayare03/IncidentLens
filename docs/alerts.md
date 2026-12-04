@@ -216,6 +216,7 @@ In Grafana: the Service Overview dashboard, the **Kubernetes events** panel, and
 - **Means:** the container wanted more CPU than its limit (250m) in more than half of the time periods, for 10 minutes. Requests get slower.
 - **Likely causes:** more load, an expensive code path, a CPU limit that is too low.
 - **Check:** dashboard **CPU throttling** and **P95 latency** (is it hurting users?), **Request rate** (more traffic?).
+- **Normal after a deploy:** a starting Python service briefly needs more CPU than its limit (loading FastAPI and OpenTelemetry), so this alert (and the chart's own `CPUThrottlingHigh`, severity info) can show as **Pending** for a minute or two after pods restart. The 10-minute `for:` keeps it from firing; it only fires if throttling continues.
 
 ## Troubleshooting
 
