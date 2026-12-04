@@ -34,6 +34,7 @@ This guide covers how IncidentLens is deployed with **GitOps**: Git holds the de
 Measured on the first real run: see [the end of this page](#measured).
 
 - The bot's commit is pushed with GitHub's automatic token, and GitHub never starts CI for such a push, so it can't loop.
+- CI also skips pushes to `main` that **only** change `deploy/helm/values/` (a revert of a deploy commit, a replica change): they need no new image, and Argo CD applies them directly. Without this, a rollback would trigger a build of the reverted commit and be deployed over within minutes.
 - After every merge `main` gets one extra commit from the bot: **always `git pull` before starting new work**.
 - Every merge to `main` is deployed (the kind cluster acts as a "dev" environment that follows `main`). Release tags (`v0.5.0`) still publish versioned images for later environments.
 
@@ -126,7 +127,7 @@ kubectl --context kind-incidentlens -n argocd annotate application orders argocd
 ```
 
 ### Roll back
-Revert the deploy commit in Git; Argo CD deploys the previous image:
+Revert the bot's deploy commit in Git; Argo CD deploys the previous image:
 
 ```powershell
 git pull
@@ -135,10 +136,12 @@ git revert --no-edit <commit>
 git push
 ```
 
+Because the revert only changes `deploy/helm/values/`, CI doesn't run and nothing overwrites it: within ~3 minutes the pods run the previous image. When the fix is ready, merge it as usual and CI deploys the new image. To undo the rollback instead, revert the revert.
+
 Pushing a revert directly to `main` is fine for an emergency rollback (it is still recorded and reviewable); for anything else use a pull request. Avoid **Rollback** in the UI for these apps: with automated sync enabled, Argo CD would just sync back to Git.
 
 ### Change a setting
-Edit `deploy/helm/values/<service>.yaml` (or the chart) in a pull request. After the merge Argo CD applies it.
+Edit `deploy/helm/values/<service>.yaml` (or the chart) in a pull request. After the merge Argo CD applies it. A change only in `deploy/helm/values/` doesn't run CI on `main` (no new images), so it goes live with the images already running.
 
 ### See what is deployed and why
 
@@ -196,3 +199,5 @@ The first GitOps deploys and drills (2026-12-04, local kind cluster):
 | Handover from Helm | 0 pods restarted; all 5 apps Synced/Healthy within ~10 s of the bootstrap |
 | Self-heal | `kubectl scale deployment orders --replicas=3` undone in ~2 s |
 | Pause / resume | Paused app kept a manual change (OutOfSync); re-applying its file restored Git's state in ~2 s |
+| First GitOps deploy (merge of PR #5) | Merge → CI checks done in 33 s → images pushed at 1 min 42 s → bot commit `Deploy sha-8f31a6f` at 1 min 46 s → Argo CD rolled out the three services between 3 min 10 s and 5 min 22 s (each app checks GitHub at its own moment, every 2–3 min) |
+| Alerts during the rollout | None fired (rolling update: a new pod is ready before the old one stops) |

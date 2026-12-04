@@ -33,7 +33,7 @@ Phase 3 builds this up step by step:
 
 ## What CI checks
 
-File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every version tag (`v1.2.3`), every pull request, and on demand.
+File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every version tag (`v1.2.3`), every pull request, and on demand. Pushes to `main` that only change `deploy/helm/values/` are skipped: they are deploy settings that Argo CD applies directly, such as a [rollback](gitops.md#roll-back).
 
 | Job | What it does | Same as locally |
 |---|---|---|

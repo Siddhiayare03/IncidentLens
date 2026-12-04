@@ -1,8 +1,8 @@
 # Continuous Integration: checks every change before it reaches main.
 # Guide: docs/ci-cd.md
 #
-# Runs on: every push to main, every version tag (v1.2.3), every pull request,
-# and on demand (Actions tab → CI → Run workflow).
+# Runs on: every push to main (except pushes that only change deploy/helm/values/),
+# every version tag (v1.2.3), every pull request, and on demand (Actions tab → CI → Run workflow).
 # Tests, Helm and alert-rule checks run in parallel; the Docker image job runs after they pass;
 # on main, the Deploy job then writes the new image tag into Git for Argo CD (docs/gitops.md).
 # Images are pushed to GHCR only from main and from version tags, never from pull requests.
@@ -13,6 +13,11 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # A push that only changes deploy settings (image tags, replicas...) needs no new images:
+    # Argo CD applies it directly. This is what makes `git revert` of a deploy commit a real
+    # rollback: otherwise CI would build the reverted commit and deploy it again.
+    paths-ignore:
+      - "deploy/helm/values/**"
   pull_request:
   workflow_dispatch:
 
