@@ -1,0 +1,19 @@
+# Synthetic traffic generator (deploy/traffic/): keeps the SLIs measurable. See docs/slo.md.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: traffic
+  namespace: argocd
+spec:
+  project: incidentlens
+  source:
+    repoURL: https://github.com/Siddhiayare03/IncidentLens.git
+    targetRevision: main
+    path: deploy/traffic            # plain Kubernetes YAML, no Helm chart
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: incidentlens
+  syncPolicy:
+    automated:
+      prune: true      # resources removed from deploy/traffic/ are deleted
+      selfHeal: true   # manual changes in the cluster are undone

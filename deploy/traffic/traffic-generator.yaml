@@ -1,0 +1,66 @@
+# Synthetic traffic: a tiny pod that keeps sending requests to the three services
+# (about 1 request per second in total), so the SLIs always have something to measure.
+# Real systems have users; this local cluster only has us. Guide: docs/slo.md.
+#
+# Every round: GET /orders, GET /payments, GET /inventory (expected 200).
+# Every 10th round also: GET an order that doesn't exist (404) and an invalid payment (422).
+# 4xx answers count as SUCCESS for the availability SLO (the client made the mistake).
+# Only reads and invalid requests: nothing is created, so the services' memory doesn't grow.
+#
+# Deployed by Argo CD (deploy/argocd/apps/traffic.yaml). To stop it for a while, pause the app
+# (docs/gitops.md, "Pause an app") and scale it to 0.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-generator
+  labels:
+    app.kubernetes.io/name: traffic-generator
+    app.kubernetes.io/part-of: incidentlens
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: traffic-generator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: traffic-generator
+        app.kubernetes.io/part-of: incidentlens
+    spec:
+      automountServiceAccountToken: false   # it never talks to the Kubernetes API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100                      # the image's curl_user
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: traffic-generator
+          image: curlimages/curl:8.23.0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              echo "traffic-generator: sending ~1 request/s to orders, payments, inventory"
+              hit() { curl -s -o /dev/null --max-time 5 "$@" || true; sleep 1; }
+              round=0
+              while true; do
+                round=$((round + 1))
+                hit http://orders:8001/orders
+                hit http://payments:8002/payments
+                hit http://inventory:8003/inventory
+                if [ $((round % 10)) -eq 0 ]; then
+                  hit http://orders:8001/orders/00000000-0000-0000-0000-000000000000
+                  hit -X POST -H 'Content-Type: application/json' -d '{}' http://payments:8002/payments
+                fi
+                if [ $((round % 600)) -eq 0 ]; then echo "traffic-generator: $round rounds sent"; fi
+              done
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              memory: 32Mi                  # no CPU limit: curl's start-up bursts would be throttled
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
