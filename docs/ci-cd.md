@@ -39,7 +39,7 @@ File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every versio
 |---|---|---|
 | **Tests (orders / payments / inventory)** | Installs Python 3.12 and the service's packages, runs pytest | `cd services\orders; pytest` |
 | **Helm charts** | `helm lint` + `helm template` for both charts, with each service's values | [helm.md](helm.md) |
-| **Alert rules (promtool)** | `promtool check rules` + `promtool test rules` | [alerts.md](alerts.md#test-the-rules-promtool) |
+| **Alert rules (promtool)** | `promtool check rules` + `promtool test rules` for every file in the monitoring chart (alerts and [SLOs](slo.md)) | [alerts.md](alerts.md#test-the-rules-promtool) |
 | **Alertmanager config (amtool)** | Takes the Alertmanager section out of `kube-prometheus-stack-values.yaml`, runs `amtool check-config` and renders the Discord message for a sample firing and resolved alert (shown on the run's Summary page) | [notifications.md](notifications.md#change-the-message) |
 | **Docker image (orders / payments / inventory)** | Builds each image, scans it with Trivy, and (only on `main` and version tags) pushes it to GHCR. Runs after the checks above pass | `docker build services\orders` |
 | **Deploy (update image tags in Git)** | Only on `main`, after the images are pushed: sets `tag: "sha-<commit>"` in `deploy/helm/values/*.yaml` and pushes that commit as `github-actions[bot]`. Argo CD deploys it ([gitops.md](gitops.md)) | – |

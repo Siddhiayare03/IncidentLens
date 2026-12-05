@@ -37,6 +37,8 @@ Alerts are step 1–2 of the incident lifecycle (detection and alert generation)
 
 All alerts only look at namespace `incidentlens` and carry a `service` label naming the affected service.
 
+The four **error budget** alerts (`IncidentLens…BudgetFastBurn` / `…SlowBurn`) live in their own file, `rules/incidentlens-slo.yaml`, and are explained, with their runbooks, in [slo.md](slo.md#burn-rate-alerts).
+
 | Alert | Fires when | For | Severity | Chaos scenario |
 |---|---|---|---|---|
 | [IncidentLensServiceDown](#incidentlensservicedown) | Prometheus can't scrape **any** pod of a service | 2m | critical | crash, bad config |

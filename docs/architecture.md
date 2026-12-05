@@ -118,6 +118,13 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - **Logs ↔ traces:** JSON log lines written during a request carry `trace_id` / `span_id`. Grafana turns them into links in both directions.
 - See [tracing.md](tracing.md).
 
+## SLOs and error budgets (Phase 4)
+
+- Per service, request-based SLOs over a rolling 7 days: availability 99.5 % (no 5xx) and latency 99 % (within 0.5 s). Recording rules pre-calculate the SLIs, burn rates and error budget remaining; multiwindow burn-rate alerts (14.4× over 1 h, 6× over 6 h) reach Discord like the other alerts. See [slo.md](slo.md).
+- A synthetic traffic generator (`deploy/traffic/`) keeps about 1 request/s flowing, so the SLIs always have data on the local cluster.
+- Prometheus keeps 8 days on a 5 GiB persistent volume, enough for the 7-day window.
+- Known blind spot: the SLIs are measured by the services themselves, so a service that is completely down records nothing; `ServiceDown` / `NoAvailablePods` cover that.
+
 ## CI/CD and GitOps (Phase 3)
 
 ```

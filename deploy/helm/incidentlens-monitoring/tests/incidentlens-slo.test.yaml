@@ -1,0 +1,150 @@
+# Unit tests for rules/incidentlens-slo.yaml, run with promtool (see docs/slo.md):
+#
+#   docker run --rm -v "${PWD}/deploy/helm/incidentlens-monitoring:/work" -w /work/tests
+#     --entrypoint promtool prom/prometheus:v3.16.0 test rules incidentlens-slo.test.yaml
+#
+# How to read a test: see tests/incidentlens-alerts.test.yaml.
+# Counters here grow by N per minute: '0+60x30' = 60 requests per minute (1 per second).
+#   promql_expr_test  at eval_time, the query must return exactly these values.
+
+rule_files:
+  - ../rules/incidentlens-slo.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # ---------- 1. Healthy service: no errors, all fast -> budget untouched, no alerts ----------
+  # inventory never had a 5xx, so it has no status="500" series at all: the SLI must still be 0.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="incidentlens", service="inventory", method="GET", route="/inventory", status="200"}'
+        values: '0+60x30'
+      - series: 'http_request_duration_seconds_bucket{namespace="incidentlens", service="inventory", method="GET", route="/inventory", le="0.5"}'
+        values: '0+60x30'
+      - series: 'http_request_duration_seconds_count{namespace="incidentlens", service="inventory", method="GET", route="/inventory"}'
+        values: '0+60x30'
+    promql_expr_test:
+      - expr: service:sli_availability_errors:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'service:sli_availability_errors:ratio_rate5m{namespace="incidentlens", service="inventory"}'
+            value: 0
+      - expr: service:slo_availability_error_budget:remaining
+        eval_time: 10m
+        exp_samples:
+          - labels: 'service:slo_availability_error_budget:remaining{namespace="incidentlens", service="inventory"}'
+            value: 1
+      - expr: service:slo_latency_error_budget:remaining
+        eval_time: 10m
+        exp_samples:
+          - labels: 'service:slo_latency_error_budget:remaining{namespace="incidentlens", service="inventory"}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: IncidentLensAvailabilityBudgetFastBurn
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: IncidentLensLatencyBudgetFastBurn
+        exp_alerts: []
+
+  # ---------- 2. Errors within budget: 0.25 % failed -> half the budget used, no alert ----------
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="incidentlens", service="orders", method="GET", route="/orders", status="200"}'
+        values: '0+399x30'
+      - series: 'http_requests_total{namespace="incidentlens", service="orders", method="GET", route="/orders", status="500"}'
+        values: '0+1x30'
+    promql_expr_test:
+      - expr: service:slo_availability_burn_rate:1h
+        eval_time: 20m
+        exp_samples:
+          - labels: 'service:slo_availability_burn_rate:1h{namespace="incidentlens", service="orders"}'
+            value: 0.5
+      - expr: round(service:slo_availability_error_budget:remaining, 0.001)   # avoid 0.4999999...
+        eval_time: 20m
+        exp_samples:
+          - labels: '{namespace="incidentlens", service="orders"}'
+            value: 0.5
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: IncidentLensAvailabilityBudgetFastBurn
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: IncidentLensAvailabilityBudgetSlowBurn
+        exp_alerts: []
+
+  # ---------- 3. Outage: 20 % of requests fail -> burn rate 40 ----------
+  # Fast burn fires within minutes (for: 2m); slow burn only after its for: 15m.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="incidentlens", service="payments", method="POST", route="/payments", status="201"}'
+        values: '0+48x40'
+      - series: 'http_requests_total{namespace="incidentlens", service="payments", method="POST", route="/payments", status="500"}'
+        values: '0+12x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: IncidentLensAvailabilityBudgetFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: availability
+              namespace: incidentlens
+              service: payments
+            exp_annotations:
+              summary: "payments: availability error budget burning 40x too fast"
+              description: "Over the last 1h (and still in the last 5m), payments failed requests (5xx) 40.0 times faster than the SLO allows. Sustained, that uses about 9 % of the 7-day error budget per 1h."
+              runbook: "docs/slo.md#incidentlensavailabilitybudgetfastburn"
+      - eval_time: 12m
+        alertname: IncidentLensAvailabilityBudgetSlowBurn
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: IncidentLensAvailabilityBudgetSlowBurn
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              slo: availability
+              namespace: incidentlens
+              service: payments
+            exp_annotations:
+              summary: "payments: availability error budget burning 40x too fast"
+              description: "Over the last 6h (and still in the last 30m), payments failed requests (5xx) 40.0 times faster than the SLO allows. Sustained, that uses about 21 % of the 7-day error budget per 6h."
+              runbook: "docs/slo.md#incidentlensavailabilitybudgetslowburn"
+
+  # ---------- 4. Slow service: 20 % of requests take longer than 0.5 s -> latency burn rate 20 ----------
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="incidentlens", service="orders", method="GET", route="/orders", status="200"}'
+        values: '0+60x30'
+      - series: 'http_request_duration_seconds_bucket{namespace="incidentlens", service="orders", method="GET", route="/orders", le="0.5"}'
+        values: '0+48x30'
+      - series: 'http_request_duration_seconds_count{namespace="incidentlens", service="orders", method="GET", route="/orders"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: IncidentLensLatencyBudgetFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: latency
+              namespace: incidentlens
+              service: orders
+            exp_annotations:
+              summary: "orders: latency error budget burning 20x too fast"
+              description: "Over the last 1h (and still in the last 5m), orders answered requests slower than 0.5 s 20.0 times faster than the SLO allows. Sustained, that uses about 9 % of the 7-day error budget per 1h."
+              runbook: "docs/slo.md#incidentlenslatencybudgetfastburn"
+      - eval_time: 12m
+        alertname: IncidentLensAvailabilityBudgetFastBurn   # nothing failed
+        exp_alerts: []
+
+  # ---------- 5. Too little traffic: 1 request every ~2 minutes, all failing -> no alert ----------
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="incidentlens", service="inventory", method="GET", route="/inventory", status="500"}'
+        values: '0+0.5x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: IncidentLensAvailabilityBudgetFastBurn
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: IncidentLensAvailabilityBudgetSlowBurn
+        exp_alerts: []
