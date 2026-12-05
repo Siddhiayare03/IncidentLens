@@ -47,7 +47,8 @@ Measured on the first real run: see [the end of this page](#measured).
 | `deploy/argocd/root-app.yaml` | The app of apps (`incidentlens-root`), watching `deploy/argocd/apps/` |
 | `deploy/argocd/apps/{orders,payments,inventory}.yaml` | One Application per service: chart `deploy/helm/incidentlens-service` + `deploy/helm/values/<service>.yaml` |
 | `deploy/argocd/apps/incidentlens-monitoring.yaml` | Dashboards and alert rules chart, into `monitoring` |
-| `deploy/argocd/pause-sync.yaml` | Patch used to [pause one app](#pause-an-app-drills-incidents) |
+| `deploy/argocd/pause-sync.yaml` | Patch used to [pause an app](#pause-an-app-drills-incidents) |
+| `deploy/argocd/sync-now.yaml` | Patch that makes an app sync once, now (used to resume) |
 | `.github/workflows/ci.yaml` (job `deploy`) | Writes the new image tag into Git after each merge |
 
 **What Argo CD manages:** the 3 services and `incidentlens-monitoring`. **What stays on Helm:** the monitoring tools themselves (kube-prometheus-stack, Loki, Alloy, Tempo) and Argo CD. Those are third-party, change rarely, and are installed once ([observability.md](observability.md), [logging.md](logging.md), [tracing.md](tracing.md)).
@@ -155,19 +156,28 @@ Edit `deploy/helm/values/<service>.yaml` (or the chart) in a pull request. After
 
 ### Pause an app (drills, incidents)
 
-Self-heal undoes *every* manual change, including deliberate ones such as a chaos experiment or an emergency fix. To pause one app:
+Self-heal undoes *every* manual change, including deliberate ones such as a chaos experiment or an emergency fix. To pause one app (here `orders`), pause **the root app first, then the app**:
 
 ```powershell
+kubectl --context kind-incidentlens -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/pause-sync.yaml
 kubectl --context kind-incidentlens -n argocd patch application orders --type merge --patch-file deploy/argocd/pause-sync.yaml
 ```
 
-The app now shows **OutOfSync** when the cluster differs from Git, but leaves it alone. To resume (Argo CD immediately syncs back to Git):
+The app now shows **OutOfSync** when the cluster differs from Git, but leaves it alone. The other services keep deploying normally (each has its own Application); only changes to the files in `deploy/argocd/apps/` wait.
+
+**Why the root app too:** the root app syncs by itself whenever a new commit has appeared on `main` (every merge brings one, plus the bot's deploy commit). That sync re-applies `orders.yaml` from Git, which switches its automated sync back on and ends the pause within seconds. Found in Milestone 3.4: pausing only `orders` lasted less than a second after a few deploy commits. The root app is applied by hand, so nothing undoes a pause on it.
+
+To resume, re-apply the root app and let it sync once. It re-applies every app from Git, which switches their automated sync back on, and Argo CD then puts Git's state back:
 
 ```powershell
-kubectl --context kind-incidentlens apply -f deploy/argocd/apps/orders.yaml
+kubectl --context kind-incidentlens apply -f deploy/argocd/root-app.yaml
+kubectl --context kind-incidentlens -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/sync-now.yaml
+kubectl --context kind-incidentlens -n argocd get applications     # all Synced again
 ```
 
-The root app has no self-heal precisely so that this works; a pause also ends when that app's file changes in Git. Always resume when you're done; a paused app silently stops receiving deployments.
+(Don't resume with `kubectl apply -f deploy/argocd/apps/orders.yaml`: it drops the label that tells the root app it owns `orders`, leaving the root app **OutOfSync**. The sync above fixes that too.)
+
+Always resume when you're done: a paused app silently stops receiving deployments.
 
 ## Security
 
@@ -186,6 +196,8 @@ The root app has no self-heal precisely so that this works; a pause also ends wh
 | New commit not deployed after 5 minutes | Argo CD hasn't checked yet, or the Deploy job didn't run | `gh run list --branch main` (did *Deploy* succeed?); press **Refresh**; check `.status.sync.revision` |
 | Deploy job: `Could not push the deploy commit` | Several merges at once kept changing `main` | Re-run the job: `gh run rerun <id> --failed` |
 | My `kubectl` / `helm` change disappeared | Self-heal | Expected. Change Git, or [pause the app](#pause-an-app-drills-incidents) |
+| A paused app un-paused itself | Only the app was paused; the root app synced after a new commit and re-applied it from Git | Pause the root app as well ([steps](#pause-an-app-drills-incidents)) |
+| `incidentlens-root` **OutOfSync**, one app listed OutOfSync under it | That app was changed by hand (e.g. resumed with `kubectl apply -f deploy/argocd/apps/...`) | `kubectl ... -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/sync-now.yaml` |
 | `git push` rejected (`fetch first`) | The bot pushed a deploy commit to `main` | `git pull --rebase`, then push again |
 | `application ... is not permitted in project` / `destination ... not permitted` | The app targets a namespace or repo outside the AppProject | Use an allowed namespace, or change `project.yaml` on purpose |
 | UI login fails | Wrong password, or the initial secret was deleted after a change | Use the password you set; reset with `argocd account update-password` via the CLI |
@@ -199,6 +211,7 @@ The first GitOps deploys and drills (2026-12-04, local kind cluster):
 | Handover from Helm | 0 pods restarted; all 5 apps Synced/Healthy within ~10 s of the bootstrap |
 | Self-heal | `kubectl scale deployment orders --replicas=3` undone in ~2 s |
 | Pause / resume | Paused app kept a manual change (OutOfSync); re-applying its file restored Git's state in ~2 s |
+| Pause, retested after deploy commits (2026-12-05) | Pausing only `orders` lasted < 1 s (the root app synced the new commits and re-applied it). With the root app paused too it held; resuming through the root app restored Git's state within 15 s |
 | First GitOps deploy (merge of PR #5) | Merge → CI checks done in 33 s → images pushed at 1 min 42 s → bot commit `Deploy sha-8f31a6f` at 1 min 46 s → Argo CD rolled out the three services between 3 min 10 s and 5 min 22 s (each app checks GitHub at its own moment, every 2–3 min) |
 | Second deploy (merge of PR #6) | Bot commit at 1 min 39 s; all pods on `sha-7d26453` at 7 min 55 s (waiting for Argo CD's next check is most of it) |
 | Rollback: `git revert` of the bot's deploy commit, pushed to `main` | No CI run; all three services back on `sha-8f31a6f` 3 min 47 s after the push. Kubernetes reused the previous ReplicaSets |
