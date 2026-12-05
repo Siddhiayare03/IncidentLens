@@ -3,7 +3,7 @@
 #
 # Runs on: every push to main (except pushes that only change deploy/helm/values/),
 # every version tag (v1.2.3), every pull request, and on demand (Actions tab → CI → Run workflow).
-# Tests, Helm and alert-rule checks run in parallel; the Docker image job runs after they pass;
+# Tests, Helm, alert-rule and Alertmanager checks run in parallel; the Docker image job runs after they pass;
 # on main, the Deploy job then writes the new image tag into Git for Argo CD (docs/gitops.md).
 # Images are pushed to GHCR only from main and from version tags, never from pull requests.
 
@@ -98,11 +98,45 @@ jobs:
           docker run --rm -v "$PWD/deploy/helm/incidentlens-monitoring:/work" -w /work/tests
           --entrypoint promtool "$PROMETHEUS_IMAGE" test rules incidentlens-alerts.test.yaml
 
-  # 4. Docker images: build, scan, and (main / version tags only) push to GHCR.
+  # 4. Alertmanager: the routing/Discord config and the message template (docs/notifications.md).
+  #    Takes them out of the kube-prometheus-stack values file and checks them with amtool,
+  #    so a typo fails here instead of breaking Alertmanager after `helm upgrade`.
+  alertmanager:
+    name: Alertmanager config (amtool)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ALERTMANAGER_IMAGE: quay.io/prometheus/alertmanager:v0.35.1   # same version as in the cluster
+      YQ_IMAGE: mikefarah/yq:4.54.3
+      VALUES: deploy/monitoring/kube-prometheus-stack-values.yaml
+    steps:
+      - uses: actions/checkout@v7
+      - name: Extract config and template
+        run: |
+          mkdir -p am
+          docker run --rm -v "$PWD:/workdir" "$YQ_IMAGE" '.alertmanager.config' "$VALUES" > am/alertmanager.yaml
+          docker run --rm -v "$PWD:/workdir" "$YQ_IMAGE" '.alertmanager.templateFiles["discord.tmpl"]' "$VALUES" > am/discord.tmpl
+          cp deploy/monitoring/alertmanager-tests/*.json am/
+      - name: Check config
+        run: >-
+          docker run --rm -v "$PWD/am:/etc/alertmanager/config" --entrypoint amtool "$ALERTMANAGER_IMAGE"
+          check-config /etc/alertmanager/config/alertmanager.yaml
+      - name: Render Discord messages (firing and resolved)
+        run: |
+          for f in firing resolved; do
+            echo "::group::$f"
+            docker run --rm -v "$PWD/am:/t" --entrypoint amtool "$ALERTMANAGER_IMAGE" template render \
+              --template.glob=/t/discord.tmpl --template.data=/t/$f.json \
+              --template.text='{{ template "incidentlens.discord.title" . }}{{ "\n" }}{{ template "incidentlens.discord.message" . }}' | tee -a messages.txt
+            echo "::endgroup::"
+          done
+          { echo "### Discord message preview"; echo '```'; cat messages.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # 5. Docker images: build, scan, and (main / version tags only) push to GHCR.
   #    Tags: sha-<7 chars> for every commit on main; 1.2.3 for a Git tag v1.2.3. Never "latest".
   docker:
     name: Docker image (${{ matrix.service }})
-    needs: [test, helm, alert-rules]   # only build images from code that passed the checks
+    needs: [test, helm, alert-rules, alertmanager]   # only build images from code that passed the checks
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -198,7 +232,7 @@ jobs:
             echo '${{ steps.meta.outputs.tags }}' | sed 's/^/- `/; s/$/`/'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # 5. GitOps deploy: write the new image tag into Git; Argo CD (in the cluster) deploys it.
+  # 6. GitOps deploy: write the new image tag into Git; Argo CD (in the cluster) deploys it.
   #    Only for pushes to main, after all three images are pushed. See docs/gitops.md.
   #    The commit is pushed with GITHUB_TOKEN, and GitHub never starts a workflow run for
   #    such a push, so this can't trigger itself in a loop.

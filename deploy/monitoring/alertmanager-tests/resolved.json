@@ -1,0 +1,17 @@
+{
+  "receiver": "incidentlens",
+  "status": "resolved",
+  "alerts": [
+    {
+      "status": "resolved",
+      "labels": {"alertname": "IncidentLensImagePullFailure", "namespace": "incidentlens", "service": "orders", "pod": "orders-5d9c7b6f4-x2k8p", "severity": "critical"},
+      "annotations": {"summary": "orders: container image cannot be pulled", "runbook": "docs/alerts.md#incidentlensimagepullfailure"},
+      "startsAt": "2026-12-04T17:00:00Z",
+      "endsAt": "2026-12-04T17:04:30Z"
+    }
+  ],
+  "groupLabels": {"alertname": "IncidentLensImagePullFailure", "service": "orders"},
+  "commonLabels": {"alertname": "IncidentLensImagePullFailure", "namespace": "incidentlens", "service": "orders", "pod": "orders-5d9c7b6f4-x2k8p", "severity": "critical"},
+  "commonAnnotations": {"summary": "orders: container image cannot be pulled", "runbook": "docs/alerts.md#incidentlensimagepullfailure"},
+  "externalURL": "http://localhost:9093"
+}

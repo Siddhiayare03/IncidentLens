@@ -89,7 +89,7 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - A **ServiceMonitor** (from our Helm chart) tells Prometheus to scrape each service.
 - The monitoring stack is **kube-prometheus-stack** (Prometheus Operator, Prometheus, Grafana, Alertmanager, kube-state-metrics, node-exporter) in the `monitoring` namespace, configured by `deploy/monitoring/kube-prometheus-stack-values.yaml`.
 - The Grafana admin password is a random value in a Kubernetes Secret, never stored in Git.
-- Dashboards are stored as JSON in Git and shipped by the `incidentlens-monitoring` chart. The same chart ships the alert rules (`rules/incidentlens-alerts.yaml`, loaded as a `PrometheusRule`, unit-tested with promtool). Alertmanager groups IncidentLens alerts by alert and service and routes them to an `incidentlens` receiver, which gets a notification target in Phase 3 (Discord) and Phase 4 (incident webhook). See [alerts.md](alerts.md).
+- Dashboards are stored as JSON in Git and shipped by the `incidentlens-monitoring` chart. The same chart ships the alert rules (`rules/incidentlens-alerts.yaml`, loaded as a `PrometheusRule`, unit-tested with promtool). Alertmanager groups IncidentLens alerts by alert and service and routes them to an `incidentlens` receiver, which posts them to Discord (Milestone 3.4; the webhook URL lives only in a Kubernetes Secret) and will also call the incident webhook in Phase 4. Only alerts named `IncidentLens…` are sent; built-in Kubernetes alerts are not. See [alerts.md](alerts.md) and [notifications.md](notifications.md).
 - See [observability.md](observability.md).
 
 ## Logging (Phase 2)
@@ -121,7 +121,7 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 ## CI/CD and GitOps (Phase 3)
 
 ```
- pull request ─► GitHub Actions: tests, Helm, alert rules ─► build + Trivy scan (no push)
+ pull request ─► GitHub Actions: tests, Helm, alert rules, Alertmanager config ─► build + Trivy scan (no push)
  merge to main ─► same checks ─► push images ghcr.io/siddhiayare03/incidentlens-<svc>:sha-<commit>
                               └─► Deploy job: commit tag sha-<commit> into deploy/helm/values/
                                                          │
@@ -132,6 +132,7 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - **CI** (`.github/workflows/ci.yaml`) checks every pull request and push. Images are only built from code that passed, and only pushed from `main` (`sha-<commit>`) and release tags (`1.2.3`); never `latest`. See [ci-cd.md](ci-cd.md).
 - **GitOps:** Argo CD (namespace `argocd`) deploys the three services and the `incidentlens-monitoring` chart from Git. An app-of-apps (`deploy/argocd/root-app.yaml`) creates one Application per file in `deploy/argocd/apps/`; an AppProject limits them to this repository, the `incidentlens`/`monitoring` namespaces and namespaced resources. Self-heal undoes manual drift; rollback = `git revert`. See [gitops.md](gitops.md).
 - The monitoring tools (Prometheus stack, Loki, Alloy, Tempo) and Argo CD itself remain Helm installs.
+- **Notifications:** Alertmanager posts IncidentLens alerts to a Discord channel through a webhook ([notifications.md](notifications.md)).
 - Every deployment is a Git commit with a timestamp: the "recent deployments" evidence used in Phases 4–5.
 
 ## Data design notes
