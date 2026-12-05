@@ -2,7 +2,7 @@
 
 This guide covers the IncidentLens **alert rules**: what each alert means, how they are tested, and what to check first when one fires (a short **runbook** per alert).
 
-Alerts are step 1–2 of the incident lifecycle (detection and alert generation). Later phases build on them: Phase 3 sends them to Discord, Phase 4 turns each alert into an incident record, and Phase 5's AI investigation starts from one.
+Alerts are step 1–2 of the incident lifecycle (detection and alert generation). Milestone 3.4 sends them to Discord ([notifications.md](notifications.md)); later phases build on them: Phase 4 turns each alert into an incident record, and Phase 5's AI investigation starts from one.
 
 ## Concepts in plain English
 
@@ -27,9 +27,9 @@ Alerts are step 1–2 of the incident lifecycle (detection and alert generation)
  Prometheus ── evaluates rules/incidentlens-alerts.yaml every 30 s ──► pending ──(for: elapsed)──► firing
                                                                                                     │
                                                                                                     ▼
- Alertmanager: route namespace="incidentlens" ──► group by alertname + service ──► receiver "incidentlens"
-                                                                                    (no target yet: Discord in Phase 3,
-                                                                                     incident webhook in Phase 4)
+ Alertmanager: route alertname=~"IncidentLens.+" ──► group by alertname + service ──► receiver "incidentlens"
+                                                                                       ├─► Discord (notifications.md)
+                                                                                       └─► incident webhook (Phase 4)
  Grafana: "Alerts" row at the top of the Service Overview dashboard
 ```
 
@@ -39,7 +39,7 @@ All alerts only look at namespace `incidentlens` and carry a `service` label nam
 
 | Alert | Fires when | For | Severity | Chaos scenario |
 |---|---|---|---|---|
-| [IncidentLensServiceDown](#incidentlensservicedown) | Prometheus can't scrape a service (`up == 0`) | 2m | critical | crash, bad config |
+| [IncidentLensServiceDown](#incidentlensservicedown) | Prometheus can't scrape **any** pod of a service | 2m | critical | crash, bad config |
 | [IncidentLensNoAvailablePods](#incidentlensnoavailablepods) | A Deployment has 0 available pods | 2m | critical | bad config, crash loop |
 | [IncidentLensHighErrorRate](#incidentlenshigherrorrate) | > 5% of requests return 5xx (with > ~3 requests/min) | 5m | critical | DB connection exhaustion |
 | [IncidentLensHighLatency](#incidentlenshighlatency) | P95 latency > 500 ms (with > ~3 requests/min) | 5m | warning | latency injection |
@@ -92,11 +92,11 @@ Processing test file: incidentlens-alerts.test.yaml
 
 Each test feeds made-up metric values (e.g. `'1 1 0x5'`: 1, 1, then six 0s, one per minute) and checks which alerts are firing at given times, including their labels and messages, and that healthy data doesn't alert. A failing test prints the expected and the actual alerts side by side.
 
-**Change a rule → run the tests.** They will run automatically in CI in Phase 3.
+**Change a rule → run the tests.** CI runs them on every pull request too ([ci-cd.md](ci-cd.md)).
 
 ## Install
 
-The rules and dashboard (`incidentlens-monitoring` chart) are deployed by **Argo CD** from Git ([gitops.md](gitops.md)): change the rules in a pull request, and after the merge Argo CD applies them. The Alertmanager routing is part of the monitoring stack, installed with Helm:
+The rules and dashboard (`incidentlens-monitoring` chart) are deployed by **Argo CD** from Git ([gitops.md](gitops.md)): change the rules in a pull request, and after the merge Argo CD applies them. The Alertmanager routing (and the Discord receiver) is part of the monitoring stack, installed with Helm. It needs the Discord Secret to exist first ([notifications.md](notifications.md#1-create-the-discord-webhook-and-the-secret)):
 
 ```powershell
 helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version 94.4.1 -n monitoring -f deploy/monitoring/kube-prometheus-stack-values.yaml --kube-context kind-incidentlens --wait --timeout 10m
@@ -124,49 +124,54 @@ Then, with the Prometheus port-forward running ([observability.md](observability
 
 Both only touch the local kind cluster and are undone in a minute.
 
-**Since Argo CD (Milestone 3.3), pause the app first**: otherwise self-heal undoes the breakage within seconds, before any alert can fire ([gitops.md](gitops.md#pause-an-app-drills-incidents)). Resuming the app is also the fix.
+**Since Argo CD (Milestone 3.3), pause first** (the root app, then the service's app): otherwise self-heal undoes the breakage within seconds, before any alert can fire ([gitops.md](gitops.md#pause-an-app-drills-incidents)). Resuming is also the fix.
 
-Measured on 2026-12-04 (before Argo CD):
+Measured:
 
 | Test | Alert | Time to fire (MTTD) | Resolved after the fix |
 |---|---|---|---|
-| Bad image tag on orders | IncidentLensImagePullFailure | 3 min 15 s | ~1 min |
-| Payments scaled to 0 | IncidentLensNoAvailablePods | ~3 min | ~50 s |
+| Bad image tag on orders (2026-12-04, before Argo CD) | IncidentLensImagePullFailure | 3 min 15 s | ~1 min |
+| Payments scaled to 0 (2026-12-04) | IncidentLensNoAvailablePods | ~3 min | ~50 s |
+| Bad image tag on orders (2026-12-05, with Discord) | IncidentLensImagePullFailure | 3 min 28 s **to the Discord message** | pod repaired 3 s after resuming; ✅ in Discord ~5 min later |
 
 Time to fire = up to ~1 minute until the new state shows up in the metrics (30 s scrape + 30 s rule evaluation) **plus** the 2-minute `for:`.
 
 ### Test 1: bad container image
 
 ```powershell
+kubectl --context kind-incidentlens -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/pause-sync.yaml
 kubectl --context kind-incidentlens -n argocd patch application orders --type merge --patch-file deploy/argocd/pause-sync.yaml
 kubectl --context kind-incidentlens -n incidentlens set image deployment/orders orders=ghcr.io/siddhiayare03/incidentlens-orders:does-not-exist
 kubectl --context kind-incidentlens -n incidentlens get pods
 ```
 
-A new orders pod shows `ErrImagePull` / `ImagePullBackOff`. **The old pod keeps serving**: Kubernetes only removes it once the new pod is ready (a *rolling update*), so users aren't affected, but the deployment is stuck. After ~3 minutes, `IncidentLensImagePullFailure` fires. Undo:
+A new orders pod shows `ErrImagePull` / `ImagePullBackOff`. **The old pod keeps serving**: Kubernetes only removes it once the new pod is ready (a *rolling update*), so users aren't affected, but the deployment is stuck. After ~3 minutes, `IncidentLensImagePullFailure` fires (and reaches Discord). `IncidentLensServiceDown` does **not**: the old pod still answers. Undo (resume):
 
 ```powershell
-kubectl --context kind-incidentlens apply -f deploy/argocd/apps/orders.yaml
+kubectl --context kind-incidentlens apply -f deploy/argocd/root-app.yaml
+kubectl --context kind-incidentlens -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/sync-now.yaml
 ```
 
-Resuming the app makes Argo CD sync back to Git, which sets the real image again.
+The root app re-applies the orders app from Git, which turns its automated sync back on; Argo CD then sets the real image again.
 
 ### Test 2: no pods
 
 ```powershell
+kubectl --context kind-incidentlens -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/pause-sync.yaml
 kubectl --context kind-incidentlens -n argocd patch application payments --type merge --patch-file deploy/argocd/pause-sync.yaml
 kubectl --context kind-incidentlens -n incidentlens scale deployment payments --replicas=0
 ```
 
-After ~3 minutes, `IncidentLensNoAvailablePods` fires. `IncidentLensServiceDown` does **not**: with no pod there is nothing to scrape, so payments' `up` metric disappears instead of becoming 0. That is why both alerts exist. Undo:
+After ~3 minutes, `IncidentLensNoAvailablePods` fires. `IncidentLensServiceDown` does **not**: with no pod there is nothing to scrape, so payments' `up` metric disappears instead of becoming 0. That is why both alerts exist. Undo (resume):
 
 ```powershell
-kubectl --context kind-incidentlens apply -f deploy/argocd/apps/payments.yaml
+kubectl --context kind-incidentlens apply -f deploy/argocd/root-app.yaml
+kubectl --context kind-incidentlens -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/sync-now.yaml
 ```
 
 ## Silence an alert
 
-During planned work (or a test), silence an alert so it doesn't notify anyone: Alertmanager http://localhost:9093 → **New Silence** → matcher e.g. `alertname="IncidentLensNoAvailablePods"`, `service="payments"` → duration → **Create**. The alert still shows in Prometheus; Alertmanager just doesn't send it. Silences expire by themselves.
+During planned work (or a test), silence an alert so it doesn't post to Discord: Alertmanager http://localhost:9093 → **New Silence** → matcher e.g. `alertname="IncidentLensNoAvailablePods"`, `service="payments"` → duration → **Create**. The alert still shows in Prometheus; Alertmanager just doesn't send it. Silences expire by themselves.
 
 ## Runbooks
 
@@ -181,7 +186,7 @@ kubectl --context kind-incidentlens -n incidentlens logs <pod> --previous   # lo
 In Grafana: the Service Overview dashboard, the **Kubernetes events** panel, and **Explore → Loki** with `{namespace="incidentlens", app="<service>"}`.
 
 ### IncidentLensServiceDown
-- **Means:** Prometheus can't read the service's `/metrics`. Usually the service is not answering at all.
+- **Means:** Prometheus can't read `/metrics` from **any** pod of the service: the service is not answering at all. (One failing pod next to a working one doesn't trigger it; see ImagePullFailure / ContainerRestarting.)
 - **Likely causes:** the process hangs or crashed, the pod is restarting, a bad configuration change.
 - **Check:** `get pods` (Running? restarts?), `logs <pod>`, and whether `/health` answers: `kubectl --context kind-incidentlens -n incidentlens port-forward svc/<service> 8001:<port>` then `Invoke-RestMethod http://localhost:8001/health`.
 
@@ -235,4 +240,4 @@ In Grafana: the Service Overview dashboard, the **Kubernetes events** panel, and
 | Alert fires in Prometheus but not in Alertmanager | Not sent yet (`group_wait` 30 s), or silenced | Wait 30 s; check **Silences** in Alertmanager |
 | `promtool test rules` FAILED | A rule changed and a test no longer matches (or a real mistake) | Read the `exp:` / `got:` lines; fix the rule or update the test on purpose |
 | `docker: invalid reference format` when running promtool | The `${PWD}` path wasn't expanded (not PowerShell?) | Run it in PowerShell from the `IncidentLens` folder |
-| Nobody is notified | Expected: the `incidentlens` receiver has no target yet | Discord comes in Phase 3 |
+| No Discord message | Not sent yet (`group_wait` 30 s), silenced, or Discord rejected it | [notifications.md, Troubleshooting](notifications.md#troubleshooting) |

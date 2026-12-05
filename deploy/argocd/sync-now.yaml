@@ -1,0 +1,10 @@
+# Patch that asks an Argo CD Application to sync once, now (like the SYNC button in the UI).
+# Used to resume after a pause (docs/gitops.md, "Pause an app"): the root app re-applies
+# every app from Git, which switches their automated sync back on.
+#   kubectl --context kind-incidentlens apply -f deploy/argocd/root-app.yaml
+#   kubectl --context kind-incidentlens -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/sync-now.yaml
+operation:
+  initiatedBy:
+    username: kubectl
+  sync:
+    revision: main

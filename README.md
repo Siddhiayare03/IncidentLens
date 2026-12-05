@@ -7,7 +7,7 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
 > **Current status: Phase 3, CI/CD and GitOps (in progress).**
-> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Discord notifications, incident management and AI come next.
+> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Incident management and AI come next.
 
 ## Services
 
@@ -27,13 +27,14 @@ See [docs/architecture.md](docs/architecture.md) for how the services are design
 IncidentLens/
 ├── README.md                 This file
 ├── CLAUDE.md                 Project instructions for Claude Code
-├── .github/workflows/ci.yaml CI: tests, Helm and alert-rule checks, Docker builds
+├── .github/workflows/ci.yaml CI: tests, Helm, alert-rule and Alertmanager checks, Docker builds, deploy
 ├── docs/
 │   ├── architecture.md       Architecture notes
 │   ├── kubernetes.md         Step-by-step local Kubernetes guide
 │   ├── helm.md               Helm: install, upgrade, rollback
 │   ├── observability.md      Prometheus, Grafana, Alertmanager
 │   ├── alerts.md             Alert rules, tests and runbooks
+│   ├── notifications.md      Discord notifications: setup, test, silence, troubleshoot
 │   ├── logging.md            Structured logs, Loki, Alloy, LogQL
 │   ├── tracing.md            OpenTelemetry traces, Tempo, TraceQL
 │   ├── ci-cd.md              GitHub Actions: what CI checks, pull request workflow, images
@@ -46,7 +47,8 @@ IncidentLens/
 │   │   ├── incidentlens-monitoring/  Grafana dashboards and Prometheus alert rules (with promtool tests)
 │   │   └── values/                   Per-service settings (image, port)
 │   └── monitoring/
-│       ├── kube-prometheus-stack-values.yaml  Our settings for the monitoring stack
+│       ├── kube-prometheus-stack-values.yaml  Our settings for the monitoring stack (incl. Alertmanager → Discord)
+│       ├── alertmanager-tests/                Sample alerts to preview the Discord message
 │       ├── loki-values.yaml                   Our settings for Loki (log storage)
 │       ├── alloy-values.yaml                  Our settings for Alloy (log + trace collector)
 │       └── tempo-values.yaml                  Our settings for Tempo (trace storage)
@@ -209,6 +211,7 @@ See **[docs/kubernetes.md](docs/kubernetes.md)** for the full guide: it explains
 kind create cluster --config deploy/kind/kind-config.yaml
 # 1. Install the monitoring stack (it creates the Grafana password and the ServiceMonitor type):
 #    see docs/observability.md, "Install the monitoring stack", steps 1-2.
+#    It needs the Discord webhook Secret first: docs/notifications.md, step 1.
 # 2. Install Argo CD, then hand it the repository:
 helm upgrade --install argocd oci://ghcr.io/argoproj/argo-helm/argo-cd --version 10.20.4 -n argocd --create-namespace -f deploy/argocd/argocd-values.yaml --kube-context kind-incidentlens --wait
 kubectl --context kind-incidentlens create namespace incidentlens
@@ -231,7 +234,7 @@ Full guide, including deploying, rolling back, pausing an app and troubleshootin
 
 ## 7. Monitoring
 
-Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Nine alert rules (service down, error rate, latency, OOM, bad image...) fire into Alertmanager; see **[docs/alerts.md](docs/alerts.md)** for each alert's runbook and how to test them.
+Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Nine alert rules (service down, error rate, latency, OOM, bad image...) fire into Alertmanager, which posts them to a Discord channel (🔴 when they fire, ✅ when they clear). See **[docs/alerts.md](docs/alerts.md)** for each alert's runbook and how to test them, and **[docs/notifications.md](docs/notifications.md)** for the Discord setup.
 
 ```powershell
 .\scripts\generate-traffic.ps1          # send test traffic
@@ -255,7 +258,7 @@ Full guide, including installation, TraceQL examples and troubleshooting: **[doc
 
 ## 10. Continuous Integration
 
-Every push to `main` and every pull request runs `.github/workflows/ci.yaml` on GitHub Actions: the tests of all three services, Helm chart checks, the alert-rule tests and the Docker builds (the badge at the top shows the latest result). Make changes on a branch, open a pull request, and merge when all checks are green:
+Every push to `main` and every pull request runs `.github/workflows/ci.yaml` on GitHub Actions: the tests of all three services, Helm chart checks, the alert-rule tests, the Alertmanager configuration check and the Docker builds (the badge at the top shows the latest result). Make changes on a branch, open a pull request, and merge when all checks are green:
 
 ```powershell
 git switch -c my-change
@@ -304,7 +307,7 @@ Settings are checked when the service starts: an invalid value stops the service
 
 1. Local Application Foundation ✅
 2. Kubernetes and Observability ✅
-3. **CI/CD and GitOps** (current: CI, image publishing and GitOps with Argo CD done; Discord notifications next)
+3. CI/CD and GitOps ✅ (CI, image publishing, GitOps with Argo CD, Discord notifications)
 4. SRE and Incident Management
 5. AI Investigation Engine
 6. Evaluation and Controlled Remediation

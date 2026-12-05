@@ -34,12 +34,24 @@ tests:
               severity: critical
               namespace: incidentlens
               service: orders
-              pod: orders-1
-              job: orders
             exp_annotations:
               summary: "orders is down"
-              description: "Prometheus has not been able to scrape orders (pod orders-1) for 2 minutes."
+              description: "Prometheus has not been able to scrape any pod of orders for 2 minutes."
               runbook: "docs/alerts.md#incidentlensservicedown"
+
+  # ---------- IncidentLensServiceDown: one bad pod while another still answers ----------
+  # Seen in Milestone 3.4: a rollout to an image that can't be pulled. The new pod is
+  # scraped (up=0) but the old pod keeps serving, so the service is NOT down.
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="incidentlens", service="orders", pod="orders-old", job="orders"}'
+        values: '1x7'
+      - series: 'up{namespace="incidentlens", service="orders", pod="orders-new", job="orders"}'
+        values: '0x7'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IncidentLensServiceDown
+        exp_alerts: []
 
   # ---------- IncidentLensNoAvailablePods ----------
   - interval: 1m

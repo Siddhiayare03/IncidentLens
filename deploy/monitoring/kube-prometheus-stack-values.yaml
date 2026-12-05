@@ -48,33 +48,70 @@ prometheus:
         memory: 1Gi
 
 # ---------- Alertmanager ----------
-# Receives alerts from Prometheus. Notification channels (Discord) come in Phase 3.
+# Receives alerts from Prometheus, groups them and sends IncidentLens alerts to Discord.
+# Guide: docs/notifications.md. CI checks this section with amtool.
+#
+# REQUIRED before install/upgrade: the Secret with the Discord webhook URL (never in Git):
+#   kubectl -n monitoring create secret generic alertmanager-discord --from-literal=webhook-url=<URL>
+# Without it the Alertmanager pod stays in ContainerCreating.
 alertmanager:
   # Routing: which alerts go to which receiver, and how they are grouped.
   # (Helm replaces whole lists, so `routes` and `receivers` repeat the chart's defaults.)
   config:
     route:
-      receiver: "null"
+      receiver: "null"          # everything not matched below (built-in Kubernetes alerts) is not sent
       group_by: ["namespace"]
       routes:
         # Watchdog always fires on purpose (proves alerting works): send it nowhere.
         - receiver: "null"
           matchers:
             - alertname = "Watchdog"
-        # IncidentLens alerts (deploy/helm/incidentlens-monitoring/rules/).
-        # One notification group per alert per service, e.g. "IncidentLensHighErrorRate / orders".
+        # Our own alerts only (deploy/helm/incidentlens-monitoring/rules/), matched by name:
+        # built-in alerts about the same pods (KubePodNotReady, CPUThrottlingHigh...) stay out
+        # of Discord. One notification group per alert per service.
         - receiver: "incidentlens"
           matchers:
-            - namespace = "incidentlens"
+            - alertname =~ "IncidentLens.+"
           group_by: ["alertname", "service"]
           group_wait: 30s       # wait for related alerts before the first notification
           group_interval: 5m    # how often to send updates for a group
           repeat_interval: 4h   # re-send while still firing
     receivers:
       - name: "null"
-      # No notification target yet: Phase 3 adds Discord, Phase 4 the incident webhook.
       - name: "incidentlens"
+        discord_configs:
+          # The URL is read from the mounted Secret (see alertmanagerSpec.secrets), at send time.
+          - webhook_url_file: /etc/alertmanager/secrets/alertmanager-discord/webhook-url
+            send_resolved: true # also post when the alert clears
+            title: '{{ template "incidentlens.discord.title" . }}'
+            message: '{{ template "incidentlens.discord.message" . }}'
+    templates:
+      - "/etc/alertmanager/config/*.tmpl"
+
+  # Message layout for Discord (Go templates). Preview: see docs/notifications.md.
+  templateFiles:
+    discord.tmpl: |-
+      {{ define "incidentlens.discord.title" -}}
+      {{ if eq .Status "firing" }}🔴 FIRING{{ else }}✅ RESOLVED{{ end }} · {{ .CommonLabels.alertname }}
+      {{- with .CommonLabels.service }} · {{ . }}{{ end }}
+      {{- if gt (len .Alerts) 1 }} ({{ len .Alerts }}){{ end }}
+      {{- end }}
+
+      {{ define "incidentlens.discord.message" -}}
+      {{ range .Alerts -}}
+      **{{ .Annotations.summary }}**
+      Severity: `{{ .Labels.severity }}`{{ with .Labels.pod }} · Pod: `{{ . }}`{{ end }}
+      Started: {{ .StartsAt | tz "Asia/Kolkata" | date "2006-01-02 15:04:05 MST" }}
+      {{- if eq .Status "resolved" }} · Resolved: {{ .EndsAt | tz "Asia/Kolkata" | date "15:04:05 MST" }}{{ end }}
+      {{ with .Annotations.runbook }}Runbook: https://github.com/Siddhiayare03/IncidentLens/blob/main/{{ . }}{{ end }}
+
+      {{ end -}}
+      {{- end }}
+
   alertmanagerSpec:
+    # Mounts Secret "alertmanager-discord" at /etc/alertmanager/secrets/alertmanager-discord/.
+    secrets:
+      - alertmanager-discord
     resources:
       requests:
         cpu: 10m

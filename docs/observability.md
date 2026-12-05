@@ -19,7 +19,7 @@ Logs are covered in [logging.md](logging.md), traces in [tracing.md](tracing.md)
 | **PromQL** | Prometheus' query language |
 | **ServiceMonitor** | A Kubernetes object that tells Prometheus "scrape this Service, on this port and path" |
 | **Alert rule** | A PromQL condition that, when true for long enough, creates an alert |
-| **Alertmanager** | Receives alerts, groups them and sends them on (to Discord from Phase 3) |
+| **Alertmanager** | Receives alerts, groups them and sends them on (to Discord: [notifications.md](notifications.md)) |
 
 ## How it fits together
 
@@ -28,7 +28,7 @@ Logs are covered in [logging.md](logging.md), traces in [tracing.md](tracing.md)
  │ orders    GET /metrics  ◄──┐                    │      │                                                       │
  │ payments  GET /metrics  ◄──┼── scrape every 30s ┼──────┤ Prometheus ──► stores time series ──► Grafana (dashboards)
  │ inventory GET /metrics  ◄──┘                    │      │     │                                                 │
- │ ServiceMonitors (one per service)               │      │     └── alert rules ──► Alertmanager ──► (Discord, Phase 3)
+ │ ServiceMonitors (one per service)               │      │     └── alert rules ──► Alertmanager ──► Discord        
  └─────────────────────────────────────────────────┘      │ kube-state-metrics, node-exporter: Kubernetes & node metrics
                                                           └───────────────────────────────────────────────────────┘
 ```
@@ -92,6 +92,8 @@ Remove-Variable pw
 > Why not the chart's default password? Many guides use `prom-operator`. Because it is published on the internet, anyone who can reach your Grafana could log in.
 
 ### 2. Install kube-prometheus-stack
+
+**First create the Discord webhook Secret** ([notifications.md, step 1](notifications.md#1-create-the-discord-webhook-and-the-secret)): Alertmanager mounts it, and without it the Alertmanager pod waits in `ContainerCreating`.
 
 ```powershell
 helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version 94.4.1 -n monitoring -f deploy/monitoring/kube-prometheus-stack-values.yaml --kube-context kind-incidentlens --wait --timeout 10m

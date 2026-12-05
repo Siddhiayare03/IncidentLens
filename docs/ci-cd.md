@@ -11,7 +11,7 @@ Phase 3 builds this up step by step:
 | 3.1 ✅ | CI: tests, Helm checks, alert-rule tests and Docker builds on every push and pull request |
 | 3.2 ✅ | Images scanned and pushed to the GitHub Container Registry (GHCR) with traceable tags |
 | 3.3 ✅ | CI writes the new image tag into Git; Argo CD deploys it ([gitops.md](gitops.md)) |
-| 3.4 | Alerts sent to Discord |
+| 3.4 ✅ | Alerts sent to Discord ([notifications.md](notifications.md)); CI checks the Alertmanager configuration |
 
 ## Concepts in plain English
 
@@ -40,17 +40,18 @@ File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every versio
 | **Tests (orders / payments / inventory)** | Installs Python 3.12 and the service's packages, runs pytest | `cd services\orders; pytest` |
 | **Helm charts** | `helm lint` + `helm template` for both charts, with each service's values | [helm.md](helm.md) |
 | **Alert rules (promtool)** | `promtool check rules` + `promtool test rules` | [alerts.md](alerts.md#test-the-rules-promtool) |
+| **Alertmanager config (amtool)** | Takes the Alertmanager section out of `kube-prometheus-stack-values.yaml`, runs `amtool check-config` and renders the Discord message for a sample firing and resolved alert (shown on the run's Summary page) | [notifications.md](notifications.md#change-the-message) |
 | **Docker image (orders / payments / inventory)** | Builds each image, scans it with Trivy, and (only on `main` and version tags) pushes it to GHCR. Runs after the checks above pass | `docker build services\orders` |
 | **Deploy (update image tags in Git)** | Only on `main`, after the images are pushed: sets `tag: "sha-<commit>"` in `deploy/helm/values/*.yaml` and pushes that commit as `github-actions[bot]`. Argo CD deploys it ([gitops.md](gitops.md)) | – |
 
-That is 8 jobs on a pull request (the 5 checks in parallel, then the 3 image jobs) and 9 on `main` (plus Deploy). A run takes about 2–3 minutes.
+That is 9 jobs on a pull request (the 6 checks in parallel, then the 3 image jobs) and 10 on `main` (plus Deploy). A run takes about 2–3 minutes.
 
 Design notes:
 
 - **Least privilege:** `permissions: contents: read` for every job; only the Docker image job also gets `packages: write` (push images) and only the Deploy job gets `contents: write` (push the tag commit).
 - **No stored secrets:** pushing to GHCR uses `GITHUB_TOKEN`, a token GitHub creates for each run and throws away afterwards.
 - **Images only from checked code:** the image jobs `need` the test, Helm and alert-rule jobs, so a failing test means no image.
-- **Pinned tool versions** (Python 3.12, Helm v4.2.2, Prometheus v3.16.0) match the development PC, so "works on my machine" also means "works in CI".
+- **Pinned tool versions** (Python 3.12, Helm v4.2.2, Prometheus v3.16.0, Alertmanager v0.35.1) match the development PC, so "works on my machine" also means "works in CI".
 - **Caching:** pip packages and Docker layers are cached between runs, so later runs are faster.
 - **`fail-fast: false`:** if one service's tests fail, the others still finish, so you see every problem at once.
 - **`concurrency`:** on a pull request, a new push cancels the old, now outdated run. On `main` and tags every run finishes, so every commit gets its image.
@@ -151,7 +152,7 @@ gh pr checks --watch                 # 4. wait for CI and watch the jobs finish
 
 ```
 All checks were successful
-0 cancelled, 0 failing, 8 successful, 0 skipped, and 0 pending checks
+0 cancelled, 0 failing, 9 successful, 1 skipped, and 0 pending checks
 ```
 
 When everything is green, merge it, either on the pull request's web page (**Merge pull request**), or:
@@ -188,6 +189,7 @@ gh run rerun --failed                # run only the failed jobs again
 | Tests | A test failed or a package is missing from `requirements*.txt` | Run `pytest` in that service's folder; add the missing package to its requirements file |
 | Helm charts | YAML/template mistake | `helm lint deploy/helm/incidentlens-service -f deploy/helm/values/<service>.yaml` |
 | Alert rules | A rule changed and its test no longer matches | Run promtool as in [alerts.md](alerts.md#test-the-rules-promtool); read the `exp:` / `got:` lines |
+| Alertmanager config | A typo in the `alertmanager:` section or in `discord.tmpl` (e.g. `undefined receiver`, `function "..." not defined`) | Run the same checks locally: [notifications.md](notifications.md#change-the-message) |
 | Docker image: build | A Dockerfile mistake or a package that won't install | `docker build services\<service>` |
 | Docker image: `Check release version` | The Git tag differs from `service_version` / `appVersion` | Fix the versions in a pull request, merge, then tag the new commit with the next version |
 | Docker image: `denied: permission_denied` / `403` on push | The job lacks `packages: write`, or the package belongs to another repository | Check `permissions:` in `ci.yaml`; in the package settings, under **Manage Actions access**, give this repository **Write** |

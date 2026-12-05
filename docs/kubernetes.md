@@ -62,16 +62,22 @@ incidentlens-control-plane   Ready    control-plane   44s   v1.37.0
 
 Nothing to do: CI publishes the images to the GitHub Container Registry, and the values files point there (`ghcr.io/siddhiayare03/incidentlens-<service>`, tag `0.5.0`). The cluster downloads them the first time a pod starts. See [ci-cd.md](ci-cd.md#images-and-tags).
 
-**Testing code that isn't pushed yet** (or working offline)? Build the image on your PC, copy it into the cluster with a tag of your own, pause the app in Argo CD (otherwise it puts Git's image back within seconds) and switch the image:
+**Testing code that isn't pushed yet** (or working offline)? Build the image on your PC, copy it into the cluster with a tag of your own, pause the app in Argo CD (otherwise it puts Git's image back within seconds; [how pausing works](gitops.md#pause-an-app-drills-incidents)) and switch the image:
 
 ```powershell
 docker build -t ghcr.io/siddhiayare03/incidentlens-orders:dev1 services\orders
 kind load docker-image ghcr.io/siddhiayare03/incidentlens-orders:dev1 --name incidentlens
+kubectl --context kind-incidentlens -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/pause-sync.yaml
 kubectl --context kind-incidentlens -n argocd patch application orders --type merge --patch-file deploy/argocd/pause-sync.yaml
 kubectl --context kind-incidentlens -n incidentlens set image deployment/orders orders=ghcr.io/siddhiayare03/incidentlens-orders:dev1
 ```
 
-Use a new tag (`dev2`, `dev3`...) for every build. When you're done, resume the app (`kubectl --context kind-incidentlens apply -f deploy/argocd/apps/orders.yaml`), which puts Git's version back.
+Use a new tag (`dev2`, `dev3`...) for every build. When you're done, resume, which puts Git's version back:
+
+```powershell
+kubectl --context kind-incidentlens apply -f deploy/argocd/root-app.yaml
+kubectl --context kind-incidentlens -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/sync-now.yaml
+```
 
 The cluster can't see images in your PC's Docker, so `kind load` copies one in. Because the image is already there, Kubernetes doesn't try to download it (`pullPolicy: IfNotPresent`).
 
