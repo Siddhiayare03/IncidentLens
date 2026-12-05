@@ -16,14 +16,17 @@ groups:
   - name: incidentlens.availability
     rules:
       - alert: IncidentLensServiceDown
-        # up = 1 when Prometheus could scrape the target, 0 when the scrape failed.
-        expr: up{namespace="incidentlens"} == 0
+        # up = 1 when Prometheus could scrape a pod, 0 when the scrape failed.
+        # Summed per service: down = NO pod answers. One bad pod next to a working one (e.g. a
+        # new pod that can't pull its image during a rollout) is not "down"; the more precise
+        # ImagePullFailure / ContainerRestarting alerts cover it.
+        expr: sum by (namespace, service) (up{namespace="incidentlens"}) == 0
         for: 2m
         labels:
           severity: critical
         annotations:
           summary: "{{ $labels.service }} is down"
-          description: "Prometheus has not been able to scrape {{ $labels.service }} (pod {{ $labels.pod }}) for 2 minutes."
+          description: "Prometheus has not been able to scrape any pod of {{ $labels.service }} for 2 minutes."
           runbook: "docs/alerts.md#incidentlensservicedown"
 
       - alert: IncidentLensNoAvailablePods
