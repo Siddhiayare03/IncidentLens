@@ -1,22 +1,28 @@
 {{- /*
-Loads rules/incidentlens-alerts.yaml into a PrometheusRule resource. The Prometheus
-Operator notices it and adds the rules to Prometheus (no restart needed).
+Loads every rules/*.yaml file into its own PrometheusRule resource:
+  rules/incidentlens-alerts.yaml -> PrometheusRule incidentlens-monitoring-alerts
+  rules/incidentlens-slo.yaml    -> PrometheusRule incidentlens-monitoring-slo
+The Prometheus Operator notices them and adds the rules to Prometheus (no restart needed).
 
-The rules file is read as plain data (.Files.Get), so the {{ $labels.service }}
+The rules files are read as plain data (.Files.Get), so the {{ $labels.service }}
 placeholders in alert messages are left for Prometheus and not treated as Helm templates.
-That also keeps the file in normal Prometheus format, so promtool can test it directly.
+That also keeps the files in normal Prometheus format, so promtool can test them directly.
 */ -}}
 {{- if .Values.alerts.enabled }}
+{{- range $path, $_ := .Files.Glob "rules/*.yaml" }}
+{{- $name := base $path | trimSuffix ".yaml" | trimPrefix "incidentlens-" }}
+{{- $rules := $.Files.Get $path | fromYaml }}
+---
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
-  name: {{ .Release.Name }}-alerts
+  name: {{ $.Release.Name }}-{{ $name }}
   labels:
     app.kubernetes.io/part-of: incidentlens
-    app.kubernetes.io/managed-by: {{ .Release.Service }}
-    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+    helm.sh/chart: {{ printf "%s-%s" $.Chart.Name $.Chart.Version }}
 spec:
-  {{- $rules := .Files.Get "rules/incidentlens-alerts.yaml" | fromYaml }}
   groups:
 {{ toYaml $rules.groups | indent 4 }}
+{{- end }}
 {{- end }}

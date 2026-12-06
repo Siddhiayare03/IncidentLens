@@ -69,6 +69,8 @@ kubectl --context kind-incidentlens -n incidentlens port-forward svc/orders 8001
 | `deploy/monitoring/kube-prometheus-stack-values.yaml` | Our settings for the monitoring stack |
 | `deploy/helm/incidentlens-monitoring/` | Chart that ships our Grafana dashboards and alert rules ([alerts.md](alerts.md)) |
 | `deploy/helm/incidentlens-monitoring/dashboards/service-overview.json` | The "IncidentLens: Service Overview" dashboard |
+| `deploy/helm/incidentlens-monitoring/dashboards/slo-overview.json` | The "IncidentLens: SLOs and error budgets" dashboard ([slo.md](slo.md)) |
+| `deploy/traffic/traffic-generator.yaml` | A small pod that keeps sending synthetic traffic (deployed by Argo CD) |
 | `scripts/generate-traffic.ps1` | Sends test traffic so the dashboards have data |
 
 ## Install the monitoring stack
@@ -122,7 +124,7 @@ prometheus-monitoring-kube-prometheus-prometheus-0       2/2     Running
 What our settings file changes (all explained in comments inside it):
 - Turns off scraping of etcd, the scheduler, the controller manager and kube-proxy. kind hides them, so they would only cause permanent false alarms.
 - Makes Prometheus pick up ServiceMonitors from **every** namespace (ours live in `incidentlens`).
-- Keeps 2 days of data without a permanent disk (lost if Prometheus restarts, which is fine locally).
+- Keeps 8 days of data (capped at 4 GB) on a 5 GiB persistent volume, so the 7-day SLO window fits and the data survives a Prometheus restart ([slo.md](slo.md)).
 - Small CPU/memory requests to fit on a laptop. The whole cluster uses about 3 GB.
 
 ### 3. Dashboards, alert rules and services
@@ -252,7 +254,7 @@ Then deploy the services with `--set metrics.enabled=false`, because without the
 | Grafana says "Invalid username or password" | Wrong password | Read it again with the command under **Grafana login** |
 | A service target is **DOWN** in Prometheus | The pod isn't running, or `/metrics` fails | `kubectl ... -n incidentlens get pods`; open `/metrics` through port-forward |
 | Target missing completely | No ServiceMonitor, or Prometheus isn't selecting it | `kubectl --context kind-incidentlens -n incidentlens get servicemonitors`; check `serviceMonitorSelectorNilUsesHelmValues: false` in our settings file |
-| Dashboard panels say **No data** | No traffic in the selected time range | Run `.\scripts\generate-traffic.ps1`, wait 30–60 s, and check the time range (top right) |
+| Dashboard panels say **No data** | No traffic in the selected time range | Check the traffic generator (`kubectl ... -n incidentlens get deploy traffic-generator`) or run `.\scripts\generate-traffic.ps1`; wait 30–60 s and check the time range (top right) |
 | "Server error rate (5xx)" is empty | There are no 5xx errors; there's nothing to divide | Expected while the services are healthy |
 | Dashboard missing in Grafana | The ConfigMap isn't there or has the wrong label | `kubectl --context kind-incidentlens -n monitoring get configmap -l grafana_dashboard=1` |
 | Pods `Pending` or the PC gets very slow | Not enough memory for Docker | Docker Desktop → **Settings → Resources**: give it more memory, or stop other containers |

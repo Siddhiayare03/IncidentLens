@@ -80,7 +80,7 @@ jobs:
           helm lint deploy/helm/incidentlens-monitoring
           helm template incidentlens-monitoring deploy/helm/incidentlens-monitoring -n monitoring > /dev/null
 
-  # 3. Alert rules: syntax check and unit tests (see docs/alerts.md).
+  # 3. Alert and SLO rules: syntax check and unit tests (see docs/alerts.md, docs/slo.md).
   alert-rules:
     name: Alert rules (promtool)
     runs-on: ubuntu-latest
@@ -89,14 +89,15 @@ jobs:
       PROMETHEUS_IMAGE: prom/prometheus:v3.16.0   # same version as in the cluster
     steps:
       - uses: actions/checkout@v7
+      # Every rules file (alerts, SLOs) and every test file in the chart.
       - name: Check rules
         run: >-
           docker run --rm -v "$PWD/deploy/helm/incidentlens-monitoring:/work" -w /work/tests
-          --entrypoint promtool "$PROMETHEUS_IMAGE" check rules ../rules/incidentlens-alerts.yaml
+          --entrypoint sh "$PROMETHEUS_IMAGE" -c 'promtool check rules ../rules/*.yaml'
       - name: Test rules
         run: >-
           docker run --rm -v "$PWD/deploy/helm/incidentlens-monitoring:/work" -w /work/tests
-          --entrypoint promtool "$PROMETHEUS_IMAGE" test rules incidentlens-alerts.test.yaml
+          --entrypoint sh "$PROMETHEUS_IMAGE" -c 'promtool test rules *.test.yaml'
 
   # 4. Alertmanager: the routing/Discord config and the message template (docs/notifications.md).
   #    Takes them out of the kube-prometheus-stack values file and checks them with amtool,

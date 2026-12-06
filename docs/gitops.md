@@ -46,7 +46,8 @@ Measured on the first real run: see [the end of this page](#measured).
 | `deploy/argocd/project.yaml` | AppProject `incidentlens`: only this repo; only namespaces `incidentlens`, `monitoring` (and `argocd` for the root app); no cluster-wide resources |
 | `deploy/argocd/root-app.yaml` | The app of apps (`incidentlens-root`), watching `deploy/argocd/apps/` |
 | `deploy/argocd/apps/{orders,payments,inventory}.yaml` | One Application per service: chart `deploy/helm/incidentlens-service` + `deploy/helm/values/<service>.yaml` |
-| `deploy/argocd/apps/incidentlens-monitoring.yaml` | Dashboards and alert rules chart, into `monitoring` |
+| `deploy/argocd/apps/incidentlens-monitoring.yaml` | Dashboards, alert rules and SLO rules chart, into `monitoring` |
+| `deploy/argocd/apps/traffic.yaml` | Synthetic traffic generator (`deploy/traffic/`, plain YAML), into `incidentlens` ([slo.md](slo.md)) |
 | `deploy/argocd/pause-sync.yaml` | Patch used to [pause an app](#pause-an-app-drills-incidents) |
 | `deploy/argocd/sync-now.yaml` | Patch that makes an app sync once, now (used to resume) |
 | `.github/workflows/ci.yaml` (job `deploy`) | Writes the new image tag into Git after each merge |

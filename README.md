@@ -38,13 +38,15 @@ IncidentLens/
 │   ├── logging.md            Structured logs, Loki, Alloy, LogQL
 │   ├── tracing.md            OpenTelemetry traces, Tempo, TraceQL
 │   ├── ci-cd.md              GitHub Actions: what CI checks, pull request workflow, images
-│   └── gitops.md             Argo CD: deploy, roll back, pause, troubleshoot
+│   ├── gitops.md             Argo CD: deploy, roll back, pause, troubleshoot
+│   └── slo.md                SLIs, SLOs, error budgets, burn-rate alerts
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
-│   ├── argocd/               Argo CD settings, AppProject, root app, apps/ (one per service + monitoring)
+│   ├── argocd/               Argo CD settings, AppProject, root app, apps/ (services, monitoring, traffic)
+│   ├── traffic/              Synthetic traffic generator (keeps the SLIs measurable)
 │   ├── helm/
 │   │   ├── incidentlens-service/     Shared Helm chart (Deployment, Service, ServiceMonitor)
-│   │   ├── incidentlens-monitoring/  Grafana dashboards and Prometheus alert rules (with promtool tests)
+│   │   ├── incidentlens-monitoring/  Grafana dashboards, alert rules and SLO rules (with promtool tests)
 │   │   └── values/                   Per-service settings (image, port)
 │   └── monitoring/
 │       ├── kube-prometheus-stack-values.yaml  Our settings for the monitoring stack (incl. Alertmanager → Discord)
@@ -234,7 +236,7 @@ Full guide, including deploying, rolling back, pausing an app and troubleshootin
 
 ## 7. Monitoring
 
-Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Nine alert rules (service down, error rate, latency, OOM, bad image...) fire into Alertmanager, which posts them to a Discord channel (🔴 when they fire, ✅ when they clear). See **[docs/alerts.md](docs/alerts.md)** for each alert's runbook and how to test them, and **[docs/notifications.md](docs/notifications.md)** for the Discord setup.
+Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Each service has **SLOs** (99.5 % of requests succeed, 99 % within 0.5 s, over 7 days) with error budgets and burn-rate alerts, shown on the **IncidentLens: SLOs and error budgets** dashboard ([docs/slo.md](docs/slo.md)); a small in-cluster generator keeps synthetic traffic flowing. Thirteen alert rules (service down, error rate, latency, OOM, bad image, error budget burn...) fire into Alertmanager, which posts them to a Discord channel (🔴 when they fire, ✅ when they clear). See **[docs/alerts.md](docs/alerts.md)** for each alert's runbook and how to test them, and **[docs/notifications.md](docs/notifications.md)** for the Discord setup.
 
 ```powershell
 .\scripts\generate-traffic.ps1          # send test traffic
@@ -308,6 +310,6 @@ Settings are checked when the service starts: an invalid value stops the service
 1. Local Application Foundation ✅
 2. Kubernetes and Observability ✅
 3. CI/CD and GitOps ✅ (CI, image publishing, GitOps with Argo CD, Discord notifications)
-4. SRE and Incident Management
+4. **SRE and Incident Management** (current: SLOs and error budgets done; incident manager next)
 5. AI Investigation Engine
 6. Evaluation and Controlled Remediation

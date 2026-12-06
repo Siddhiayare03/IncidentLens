@@ -1,0 +1,206 @@
+# IncidentLens SLOs: SLIs, error budgets and burn-rate alerts.
+# Guide: docs/slo.md. Tests: tests/incidentlens-slo.test.yaml (promtool).
+#
+# SLOs (per service, over a rolling 7 days, request-based):
+#   availability: 99.5 % of requests don't fail with a server error (5xx)  -> error budget 0.5 %
+#   latency:      99 %   of requests are answered within 0.5 s            -> error budget 1 %
+# /health, /ready and /metrics are not counted (the services don't record them).
+# 4xx answers (e.g. 404 Not Found, 422 invalid input) count as success: the client made the mistake.
+#
+# Naming (Prometheus convention level:metric:operation):
+#   service:sli_availability_errors:ratio_rate1h = share of requests that failed, over 1 hour
+#   service:slo_availability_burn_rate:1h        = that share / 0.005 (1 = budget lasts exactly 7 days)
+#   service:slo_availability_error_budget:remaining = 1 - (7-day failed share / 0.005); 1 = untouched, 0 = spent
+# To change a target, change its number everywhere in this file (0.005 / 0.01) and in the tests.
+
+groups:
+  - name: incidentlens.slo.sli
+    rules:
+      # Requests per second per service (used so that a handful of requests can't trigger an alert).
+      - record: service:sli_requests:rate5m
+        expr: sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[5m]))
+      - record: service:sli_requests:rate30m
+        expr: sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[30m]))
+
+
+      # Availability SLI: share of requests that failed (5xx).
+      # "or ... * 0" gives 0 instead of nothing for a service that never had a 5xx.
+      - record: service:sli_availability_errors:ratio_rate5m
+        expr: |
+          (
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens", status=~"5.."}[5m]))
+            or
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[5m])) * 0
+          )
+          /
+          sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[5m]))
+      - record: service:sli_availability_errors:ratio_rate30m
+        expr: |
+          (
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens", status=~"5.."}[30m]))
+            or
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[30m])) * 0
+          )
+          /
+          sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[30m]))
+      - record: service:sli_availability_errors:ratio_rate1h
+        expr: |
+          (
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens", status=~"5.."}[1h]))
+            or
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[1h])) * 0
+          )
+          /
+          sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[1h]))
+      - record: service:sli_availability_errors:ratio_rate6h
+        expr: |
+          (
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens", status=~"5.."}[6h]))
+            or
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[6h])) * 0
+          )
+          /
+          sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[6h]))
+
+      # Latency SLI: share of requests slower than 0.5 s (not in the le="0.5" histogram bucket).
+      - record: service:sli_latency_slow:ratio_rate5m
+        expr: |
+          1 - (
+            sum by (namespace, service) (rate(http_request_duration_seconds_bucket{namespace="incidentlens", le="0.5"}[5m]))
+            /
+            sum by (namespace, service) (rate(http_request_duration_seconds_count{namespace="incidentlens"}[5m]))
+          )
+      - record: service:sli_latency_slow:ratio_rate30m
+        expr: |
+          1 - (
+            sum by (namespace, service) (rate(http_request_duration_seconds_bucket{namespace="incidentlens", le="0.5"}[30m]))
+            /
+            sum by (namespace, service) (rate(http_request_duration_seconds_count{namespace="incidentlens"}[30m]))
+          )
+      - record: service:sli_latency_slow:ratio_rate1h
+        expr: |
+          1 - (
+            sum by (namespace, service) (rate(http_request_duration_seconds_bucket{namespace="incidentlens", le="0.5"}[1h]))
+            /
+            sum by (namespace, service) (rate(http_request_duration_seconds_count{namespace="incidentlens"}[1h]))
+          )
+      - record: service:sli_latency_slow:ratio_rate6h
+        expr: |
+          1 - (
+            sum by (namespace, service) (rate(http_request_duration_seconds_bucket{namespace="incidentlens", le="0.5"}[6h]))
+            /
+            sum by (namespace, service) (rate(http_request_duration_seconds_count{namespace="incidentlens"}[6h]))
+          )
+
+      # Burn rates: how many times faster than allowed the error budget is being spent.
+      - record: service:slo_availability_burn_rate:5m
+        expr: service:sli_availability_errors:ratio_rate5m / 0.005
+      - record: service:slo_availability_burn_rate:30m
+        expr: service:sli_availability_errors:ratio_rate30m / 0.005
+      - record: service:slo_availability_burn_rate:1h
+        expr: service:sli_availability_errors:ratio_rate1h / 0.005
+      - record: service:slo_availability_burn_rate:6h
+        expr: service:sli_availability_errors:ratio_rate6h / 0.005
+      - record: service:slo_latency_burn_rate:5m
+        expr: service:sli_latency_slow:ratio_rate5m / 0.01
+      - record: service:slo_latency_burn_rate:30m
+        expr: service:sli_latency_slow:ratio_rate30m / 0.01
+      - record: service:slo_latency_burn_rate:1h
+        expr: service:sli_latency_slow:ratio_rate1h / 0.01
+      - record: service:slo_latency_burn_rate:6h
+        expr: service:sli_latency_slow:ratio_rate6h / 0.01
+
+  # The 7-day window: heavier queries, so evaluated once a minute.
+  - name: incidentlens.slo.budget
+    interval: 1m
+    rules:
+      - record: service:sli_availability_errors:ratio_rate7d
+        expr: |
+          (
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens", status=~"5.."}[7d]))
+            or
+            sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[7d])) * 0
+          )
+          /
+          sum by (namespace, service) (rate(http_requests_total{namespace="incidentlens"}[7d]))
+      - record: service:sli_latency_slow:ratio_rate7d
+        expr: |
+          1 - (
+            sum by (namespace, service) (rate(http_request_duration_seconds_bucket{namespace="incidentlens", le="0.5"}[7d]))
+            /
+            sum by (namespace, service) (rate(http_request_duration_seconds_count{namespace="incidentlens"}[7d]))
+          )
+      # Error budget remaining: 1 = untouched, 0 = spent, below 0 = SLO missed.
+      - record: service:slo_availability_error_budget:remaining
+        expr: 1 - service:sli_availability_errors:ratio_rate7d / 0.005
+      - record: service:slo_latency_error_budget:remaining
+        expr: 1 - service:sli_latency_slow:ratio_rate7d / 0.01
+
+
+  # Multiwindow, multi-burn-rate alerts (Google SRE Workbook, chapter "Alerting on SLOs").
+  # Fast burn: 14.4x over 1 h (confirmed over the last 5 min) -> critical, act now.
+  # Slow burn: 6x over 6 h (confirmed over the last 30 min)   -> warning, act today.
+  # The short window makes the alert clear soon after the problem stops.
+  # "requests > 0.05/s": a few failed requests out of a handful must not page anyone.
+  - name: incidentlens.slo.alerts
+    rules:
+      - alert: IncidentLensAvailabilityBudgetFastBurn
+        expr: |
+          service:slo_availability_burn_rate:1h > 14.4
+          and
+          service:slo_availability_burn_rate:5m > 14.4
+          and on (namespace, service)
+          service:sli_requests:rate5m > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          slo: availability
+        annotations:
+          summary: "{{ $labels.service }}: availability error budget burning {{ printf \"%.0f\" $value }}x too fast"
+          description: "Over the last 1h (and still in the last 5m), {{ $labels.service }} failed requests (5xx) {{ printf \"%.1f\" $value }} times faster than the SLO allows. Sustained, that uses about 9 % of the 7-day error budget per 1h."
+          runbook: "docs/slo.md#incidentlensavailabilitybudgetfastburn"
+      - alert: IncidentLensAvailabilityBudgetSlowBurn
+        expr: |
+          service:slo_availability_burn_rate:6h > 6
+          and
+          service:slo_availability_burn_rate:30m > 6
+          and on (namespace, service)
+          service:sli_requests:rate30m > 0.05
+        for: 15m
+        labels:
+          severity: warning
+          slo: availability
+        annotations:
+          summary: "{{ $labels.service }}: availability error budget burning {{ printf \"%.0f\" $value }}x too fast"
+          description: "Over the last 6h (and still in the last 30m), {{ $labels.service }} failed requests (5xx) {{ printf \"%.1f\" $value }} times faster than the SLO allows. Sustained, that uses about 21 % of the 7-day error budget per 6h."
+          runbook: "docs/slo.md#incidentlensavailabilitybudgetslowburn"
+      - alert: IncidentLensLatencyBudgetFastBurn
+        expr: |
+          service:slo_latency_burn_rate:1h > 14.4
+          and
+          service:slo_latency_burn_rate:5m > 14.4
+          and on (namespace, service)
+          service:sli_requests:rate5m > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          slo: latency
+        annotations:
+          summary: "{{ $labels.service }}: latency error budget burning {{ printf \"%.0f\" $value }}x too fast"
+          description: "Over the last 1h (and still in the last 5m), {{ $labels.service }} answered requests slower than 0.5 s {{ printf \"%.1f\" $value }} times faster than the SLO allows. Sustained, that uses about 9 % of the 7-day error budget per 1h."
+          runbook: "docs/slo.md#incidentlenslatencybudgetfastburn"
+      - alert: IncidentLensLatencyBudgetSlowBurn
+        expr: |
+          service:slo_latency_burn_rate:6h > 6
+          and
+          service:slo_latency_burn_rate:30m > 6
+          and on (namespace, service)
+          service:sli_requests:rate30m > 0.05
+        for: 15m
+        labels:
+          severity: warning
+          slo: latency
+        annotations:
+          summary: "{{ $labels.service }}: latency error budget burning {{ printf \"%.0f\" $value }}x too fast"
+          description: "Over the last 6h (and still in the last 30m), {{ $labels.service }} answered requests slower than 0.5 s {{ printf \"%.1f\" $value }} times faster than the SLO allows. Sustained, that uses about 21 % of the 7-day error budget per 6h."
+          runbook: "docs/slo.md#incidentlenslatencybudgetslowburn"

@@ -38,8 +38,21 @@ prometheus:
     serviceMonitorSelectorNilUsesHelmValues: false
     podMonitorSelectorNilUsesHelmValues: false
     ruleSelectorNilUsesHelmValues: false
-    # Keep 2 days of data. No persistent disk: data is lost if Prometheus restarts (fine locally).
-    retention: 2d
+    # Keep 8 days of data: the SLOs use a rolling 7-day window (docs/slo.md).
+    # retentionSize is a safety cap: the local-path volume doesn't enforce its 5Gi size,
+    # so Prometheus itself deletes the oldest data first if it ever grows past 4 GB.
+    retention: 8d
+    retentionSize: 4GB
+    # A persistent volume, so the data survives the Prometheus pod being recreated
+    # (helm upgrade, kind node restart). Stored by kind's local-path provisioner on the node.
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: standard
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 5Gi
     resources:
       requests:
         cpu: 100m
