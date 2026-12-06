@@ -13,7 +13,7 @@ The "route" label is the route *pattern* (e.g. /incidents/{incident_id}), never 
 real path, so each incident ID does not create a new time series (high cardinality).
 """
 
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 
 REQUESTS = Counter(
     "http_requests",
@@ -37,4 +37,21 @@ INCIDENT_STATUS_CHANGES = Counter(
     "incident_status_changes",
     "Incident status changes, by the new status.",
     ["status"],
+)
+INCIDENT_TIME_TO_RESOLVE = Histogram(
+    "incident_time_to_resolve_seconds",
+    "Time from when an incident's problem began to when it was resolved (MTTR samples).",
+    ["severity"],
+    # 1 min, 5 min, 10 min, 30 min, 1 h, 2 h, 4 h, 12 h, 1 day
+    buckets=(60, 300, 600, 1800, 3600, 7200, 14400, 43200, 86400),
+)
+INCIDENTS_ACTIVE = Gauge(
+    "incidents_active",
+    "Open or acknowledged incidents right now, by severity (read from the database at scrape time).",
+    ["severity"],
+)
+WEBHOOK_ALERTS = Counter(
+    "incident_webhook_alerts",
+    "Alerts received from Alertmanager, by what the webhook did with them.",
+    ["action"],
 )

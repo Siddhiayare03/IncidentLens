@@ -1,8 +1,9 @@
 """Database tables, described as Python classes (SQLAlchemy ORM).
 
-Two tables:
+Three tables:
 - incidents:        one row per incident (its current state).
 - incident_events:  the timeline: one row per thing that happened to an incident.
+- incident_alerts:  the Alertmanager alerts attached to an incident (Milestone 4.3).
 
 These classes describe the tables for Python code. The tables themselves are created
 and changed by the Alembic migrations in migrations/versions/. A test checks the two
@@ -15,12 +16,18 @@ type): adding a value later is a simple migration that replaces the constraint.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Identity, Index, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Identity, Index, String, Text, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 SEVERITIES = ("sev1", "sev2", "sev3", "sev4")
 STATUSES = ("open", "acknowledged", "resolved", "closed")
-EVENT_KINDS = ("created", "status_changed", "severity_changed", "note")
+SOURCES = ("manual", "alertmanager")
+EVENT_KINDS = ("created", "status_changed", "severity_changed", "note",
+               "alert_firing", "alert_resolved", "start_time_changed")
+ALERT_STATUSES = ("firing", "resolved")
+# Statuses in which an incident still needs attention. Alerts attach only to these.
+ACTIVE_STATUSES = ("open", "acknowledged")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -39,10 +46,16 @@ class Incident(Base):
     title: Mapped[str] = mapped_column(String(200))
     service: Mapped[str] = mapped_column(String(63))
     summary: Mapped[str | None] = mapped_column(Text)
+    # who opened it; the database default keeps older code versions working (migration 0002)
+    source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual")
+    # Deduplication key (the service name) for incidents opened by alerts; NULL for manual ones.
+    # A partial unique index allows only ONE active incident per key (see __table_args__).
+    dedup_key: Mapped[str | None] = mapped_column(String(63))
     severity: Mapped[str] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(20))
     # All times are stored with their time zone (TIMESTAMPTZ) and written in UTC.
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))       # problem began
+    detected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # monitoring noticed
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))       # incident recorded
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -54,10 +67,20 @@ class Incident(Base):
         order_by="IncidentEvent.id",
         cascade="all, delete-orphan",
     )
+    alerts: Mapped[list["IncidentAlert"]] = relationship(
+        back_populates="incident",
+        order_by="IncidentAlert.id",
+        cascade="all, delete-orphan",
+    )
 
     __table_args__ = (
         CheckConstraint(_in("severity", SEVERITIES), name="ck_incidents_severity"),
         CheckConstraint(_in("status", STATUSES), name="ck_incidents_status"),
+        CheckConstraint(_in("source", SOURCES), name="ck_incidents_source"),
+        # Deduplication guarantee, enforced by the database itself: at most one open or
+        # acknowledged incident per dedup_key, even if two webhooks arrive at the same moment.
+        Index("uq_incidents_active_dedup_key", "dedup_key", unique=True,
+              postgresql_where=text(_in("status", ACTIVE_STATUSES))),
         # The list endpoint filters by these and sorts by newest first.
         Index("ix_incidents_status", "status"),
         Index("ix_incidents_service", "service"),
@@ -82,4 +105,37 @@ class IncidentEvent(Base):
     __table_args__ = (
         CheckConstraint(_in("kind", EVENT_KINDS), name="ck_incident_events_kind"),
         Index("ix_incident_events_incident_id", "incident_id"),
+    )
+
+
+class IncidentAlert(Base):
+    """One Alertmanager alert attached to an incident.
+
+    An alert is identified by Alertmanager's fingerprint (a hash of its labels) plus the
+    time it started: the same alert firing again later is a new row.
+    """
+
+    __tablename__ = "incident_alerts"
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE")
+    )
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    alertname: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20))
+    category: Mapped[str] = mapped_column(String(20))      # outage | degraded | risk
+    severity: Mapped[str] = mapped_column(String(10))      # sev1..sev4, from classification
+    labels: Mapped[dict] = mapped_column(JSONB)
+    annotations: Mapped[dict] = mapped_column(JSONB)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # last notification
+
+    incident: Mapped[Incident] = relationship(back_populates="alerts")
+
+    __table_args__ = (
+        CheckConstraint(_in("status", ALERT_STATUSES), name="ck_incident_alerts_status"),
+        UniqueConstraint("fingerprint", "starts_at", name="uq_incident_alerts_fingerprint_starts_at"),
+        Index("ix_incident_alerts_incident_id", "incident_id"),
     )

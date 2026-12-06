@@ -55,7 +55,7 @@ def test_configure_tracing_sets_provider_with_service_identity(monkeypatch):
     monkeypatch.setattr(tracing.trace, "set_tracer_provider", providers.append)
     monkeypatch.setattr(tracing, "OTLPSpanExporter", InMemorySpanExporter)
 
-    enabled = tracing.configure_tracing(Settings(tracing_enabled=True, database_password="x"))
+    enabled = tracing.configure_tracing(Settings(tracing_enabled=True, database_password="x", webhook_token="w" * 16))
 
     assert enabled is True
     [provider] = providers

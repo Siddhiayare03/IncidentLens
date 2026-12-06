@@ -14,14 +14,14 @@ def test_database_password_is_required(monkeypatch):
 
 
 def test_password_is_hidden_when_settings_are_printed():
-    settings = Settings(database_password="s3cret")
+    settings = Settings(database_password="s3cret", webhook_token="w" * 16)
 
     assert "s3cret" not in repr(settings)
     assert "s3cret" not in str(settings.database_url())  # URL prints the password as ***
 
 
 def test_database_url_escapes_special_characters():
-    settings = Settings(database_password="p@ss:w/rd", database_host="postgres.incidentlens.svc")
+    settings = Settings(webhook_token="w" * 16, database_password="p@ss:w/rd", database_host="postgres.incidentlens.svc")
 
     url = settings.database_url()
 
@@ -33,4 +33,4 @@ def test_database_url_escapes_special_characters():
 
 def test_invalid_port_is_rejected():
     with pytest.raises(ValidationError):
-        Settings(database_password="x", database_port=70000)
+        Settings(database_password="x", webhook_token="w" * 16, database_port=70000)

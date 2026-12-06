@@ -7,7 +7,7 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
 > **Current status: Phase 4, SRE and incident management (in progress).**
-> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and an incident-manager service records incidents in PostgreSQL. Automatic incident creation from alerts, chaos tests and AI come next.
+> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and every alert also opens (or joins) an incident in the incident-manager service, which deduplicates, classifies severity, auto-resolves and measures MTTD/MTTA/MTTR, stored in PostgreSQL. Runbooks, chaos tests and AI come next.
 
 ## Services
 
@@ -16,7 +16,7 @@ It watches a small set of sample microservices. This repository contains those s
 | Orders | 8001 | Creates and lists orders | `POST /orders`, `GET /orders`, `GET /orders/{id}` |
 | Payments | 8002 | Records payments for orders | `POST /payments`, `GET /payments`, `GET /payments/{id}` |
 | Inventory | 8003 | Tracks stock levels (starts with 3 sample items) | `GET /inventory`, `GET /inventory/{item_id}`, `PUT /inventory/{item_id}` |
-| Incident Manager | 8004 | Records incidents and their timelines in PostgreSQL ([docs/incident-manager.md](docs/incident-manager.md)) | `POST /incidents`, `GET /incidents`, `GET /incidents/{id}`, `PATCH /incidents/{id}`, `POST /incidents/{id}/notes` |
+| Incident Manager | 8004 | Records incidents and their timelines in PostgreSQL; turns alerts into incidents ([docs/incident-manager.md](docs/incident-manager.md)) | `POST /incidents`, `GET /incidents`, `GET /incidents/{id}`, `PATCH /incidents/{id}`, `POST /incidents/{id}/notes`, `GET /incidents/stats`, `POST /webhooks/alertmanager` |
 
 Every service also has `GET /health` (liveness: is it working?), `GET /ready` (readiness: can it take requests?), `GET /metrics` (numbers for Prometheus), plus interactive API docs at `http://localhost:<port>/docs`. There is no page at `/` itself, so `http://localhost:8001/` returns `{"detail":"Not Found"}`.
 
@@ -244,7 +244,7 @@ Full guide, including deploying, rolling back, pausing an app and troubleshootin
 
 ## 7. Monitoring
 
-Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Each service has **SLOs** (99.5 % of requests succeed, 99 % within 0.5 s, over 7 days) with error budgets and burn-rate alerts, shown on the **IncidentLens: SLOs and error budgets** dashboard ([docs/slo.md](docs/slo.md)); a small in-cluster generator keeps synthetic traffic flowing. Thirteen alert rules (service down, error rate, latency, OOM, bad image, error budget burn...) fire into Alertmanager, which posts them to a Discord channel (🔴 when they fire, ✅ when they clear). See **[docs/alerts.md](docs/alerts.md)** for each alert's runbook and how to test them, and **[docs/notifications.md](docs/notifications.md)** for the Discord setup.
+Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Each service has **SLOs** (99.5 % of requests succeed, 99 % within 0.5 s, over 7 days) with error budgets and burn-rate alerts, shown on the **IncidentLens: SLOs and error budgets** dashboard ([docs/slo.md](docs/slo.md)); a small in-cluster generator keeps synthetic traffic flowing. Fourteen alert rules (service down, error rate, latency, OOM, bad image, error budget burn, incident webhook failing...) fire into Alertmanager, which posts them to a Discord channel (🔴 when they fire, ✅ when they clear) and sends them to incident-manager, which opens and resolves incidents ([docs/incident-manager.md](docs/incident-manager.md#alertmanager-webhook)). See **[docs/alerts.md](docs/alerts.md)** for each alert's runbook and how to test them, and **[docs/notifications.md](docs/notifications.md)** for the Discord setup.
 
 ```powershell
 .\scripts\generate-traffic.ps1          # send test traffic
@@ -318,6 +318,6 @@ Settings are checked when the service starts: an invalid value stops the service
 1. Local Application Foundation ✅
 2. Kubernetes and Observability ✅
 3. CI/CD and GitOps ✅ (CI, image publishing, GitOps with Argo CD, Discord notifications)
-4. **SRE and Incident Management** (current: SLOs and error budgets ✅, incident manager + PostgreSQL ✅; alert → incident webhook next)
+4. **SRE and Incident Management** (current: SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅; runbooks and postmortems next)
 5. AI Investigation Engine
 6. Evaluation and Controlled Remediation

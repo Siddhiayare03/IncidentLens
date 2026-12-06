@@ -27,12 +27,16 @@ Alerts themselves (what each one means, how to test them) are in [alerts.md](ale
    group by alertname + service, wait 30 s for related alerts
    template discord.tmpl ──► title + message
    URL read from /etc/alertmanager/secrets/alertmanager-discord/webhook-url   (the Secret, mounted as a file)
-        │ HTTPS
-        ▼
- Discord channel #incidentlens-alerts
+        │ HTTPS                                    │ continue: true (same alerts, second route)
+        ▼                                          ▼
+ Discord channel #incidentlens-alerts        receiver "incident-manager": webhook, every 1 min
+                                             POST http://incident-manager.incidentlens.svc:8004/webhooks/alertmanager
+                                             Authorization: Bearer <token from incident-manager-webhook Secret>
 ```
 
-- **Only our own 9 alerts** (names starting with `IncidentLens`) are sent. The ~100 built-in Kubernetes alerts (`KubePodNotReady`, `CPUThrottlingHigh`, `Watchdog`...) go to `null`: they would flood the channel, and too many alerts is the main reason people stop reading them.
+Since Milestone 4.3 the same alerts also go to **incident-manager**, which records them as incidents ([incident-manager.md](incident-manager.md#alertmanager-webhook)). A route normally stops at the first match; `continue: true` on the Discord route lets the next route match too. CI checks this with `amtool config routes test`: an IncidentLens alert must reach both receivers, a built-in one neither.
+
+- **Only our own 14 alerts** (names starting with `IncidentLens`) are sent. The ~100 built-in Kubernetes alerts (`KubePodNotReady`, `CPUThrottlingHigh`, `Watchdog`...) go to `null`: they would flood the channel, and too many alerts is the main reason people stop reading them.
 - **The URL never appears in Git, in Helm values or in Alertmanager's configuration**: only the file path does. Alertmanager reads the file each time it sends.
 - Discord colours the message red while firing and green when resolved.
 
@@ -111,7 +115,7 @@ Expected last line: `webhook-url:  121 bytes` (about 120). `describe` shows size
 
 ### 2. Install or upgrade the monitoring stack
 
-The Secret must exist **before** this step: Alertmanager mounts it, and without it its pod waits in `ContainerCreating`.
+Both Secrets must exist **before** this step: `alertmanager-discord` (above) and `incident-manager-webhook` ([incident-manager.md](incident-manager.md#create-the-webhook-token-once-per-cluster)). Alertmanager mounts them, and without them its pod waits in `ContainerCreating`.
 
 ```powershell
 helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version 94.4.1 -n monitoring -f deploy/monitoring/kube-prometheus-stack-values.yaml --kube-context kind-incidentlens --wait --timeout 10m

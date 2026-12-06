@@ -9,16 +9,26 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.alias_generators import to_camel
 
 Severity = Literal["sev1", "sev2", "sev3", "sev4"]
 Status = Literal["open", "acknowledged", "resolved", "closed"]
-EventKind = Literal["created", "status_changed", "severity_changed", "note"]
+EventKind = Literal["created", "status_changed", "severity_changed", "note",
+                    "alert_firing", "alert_resolved", "start_time_changed"]
+Source = Literal["manual", "alertmanager"]
+AlertStatus = Literal["firing", "resolved"]
 
 # Who made a change, e.g. "siddhi" or "alertmanager". Free text until there is real login.
 Actor = Field(default="api", min_length=1, max_length=100, examples=["siddhi"])
 
 # A clock can be slightly ahead; anything further in the future is a mistake.
 MAX_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def check_not_in_future(value: datetime | None) -> datetime | None:
+    if value is not None and value > datetime.now(timezone.utc) + MAX_CLOCK_SKEW:
+        raise ValueError("started_at cannot be in the future")
+    return value
 
 
 class HealthResponse(BaseModel):
@@ -49,23 +59,28 @@ class IncidentCreate(BaseModel):
     @field_validator("started_at")
     @classmethod
     def not_in_future(cls, value: datetime | None) -> datetime | None:
-        if value is not None and value > datetime.now(timezone.utc) + MAX_CLOCK_SKEW:
-            raise ValueError("started_at cannot be in the future")
-        return value
+        return check_not_in_future(value)
 
 
 class IncidentUpdate(BaseModel):
-    """A change of status and/or severity. At least one of the two is required."""
+    """A change of status, severity and/or start time. At least one is required."""
 
     status: Status | None = None
     severity: Severity | None = None
+    # Correct when the problem really began (e.g. found in the logs): used for MTTD and MTTR.
+    started_at: AwareDatetime | None = None
     actor: str = Actor
 
     @model_validator(mode="after")
     def something_to_change(self) -> "IncidentUpdate":
-        if self.status is None and self.severity is None:
-            raise ValueError("send at least one of: status, severity")
+        if self.status is None and self.severity is None and self.started_at is None:
+            raise ValueError("send at least one of: status, severity, started_at")
         return self
+
+    @field_validator("started_at")
+    @classmethod
+    def not_in_future(cls, value: datetime | None) -> datetime | None:
+        return check_not_in_future(value)
 
 
 class NoteCreate(BaseModel):
@@ -94,7 +109,9 @@ class Incident(BaseModel):
     summary: str | None
     severity: Severity
     status: Status
+    source: Source
     started_at: datetime
+    detected_at: datetime | None
     created_at: datetime
     acknowledged_at: datetime | None
     resolved_at: datetime | None
@@ -102,10 +119,28 @@ class Incident(BaseModel):
     updated_at: datetime
 
 
+class Alert(BaseModel):
+    """An Alertmanager alert attached to an incident."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    fingerprint: str
+    alertname: str
+    status: AlertStatus
+    category: str
+    severity: Severity
+    labels: dict[str, str]
+    annotations: dict[str, str]
+    starts_at: datetime
+    ends_at: datetime | None
+    last_seen_at: datetime
+
+
 class IncidentDetail(Incident):
-    """One incident with its full timeline."""
+    """One incident with its full timeline and its alerts."""
 
     events: list[Event]
+    alerts: list[Alert]
 
 
 class IncidentPage(BaseModel):
@@ -115,3 +150,85 @@ class IncidentPage(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+# ---------- Statistics ----------
+
+class DurationStats(BaseModel):
+    count: int            # incidents that have both timestamps
+    mean_seconds: float | None
+    max_seconds: float | None
+
+
+class IncidentStats(BaseModel):
+    days: int
+    since: datetime
+    total: int
+    by_status: dict[str, int]
+    by_severity: dict[str, int]
+    by_source: dict[str, int]
+    mttd: DurationStats   # mean time to detect:      started_at -> detected_at
+    mtta: DurationStats   # mean time to acknowledge: detected_at -> acknowledged_at
+    mttr: DurationStats   # mean time to recover:     started_at -> resolved_at
+
+
+# ---------- Alertmanager webhook (payload format version 4) ----------
+# https://prometheus.io/docs/alerting/latest/configuration/#webhook_config
+# Alertmanager uses camelCase names (startsAt); alias_generator maps them to snake_case.
+
+class AlertmanagerAlert(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    status: AlertStatus
+    labels: dict[str, str]
+    annotations: dict[str, str] = {}
+    starts_at: AwareDatetime
+    # Firing alerts carry endsAt "0001-01-01T00:00:00Z" (no end yet): turned into None.
+    ends_at: AwareDatetime | None = None
+    generator_url: str = Field(default="", alias="generatorURL")
+    fingerprint: str = Field(min_length=1, max_length=64)
+
+    @field_validator("ends_at")
+    @classmethod
+    def zero_time_means_none(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.year < 2000:
+            return None
+        return value
+
+    @field_validator("labels")
+    @classmethod
+    def has_alertname(cls, value: dict[str, str]) -> dict[str, str]:
+        if not value.get("alertname"):
+            raise ValueError("labels must include alertname")
+        return value
+
+
+class AlertmanagerWebhook(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    version: Literal["4"]
+    status: AlertStatus
+    receiver: str
+    group_key: str = ""
+    truncated_alerts: int = 0
+    group_labels: dict[str, str] = {}
+    common_labels: dict[str, str] = {}
+    common_annotations: dict[str, str] = {}
+    external_url: str = Field(default="", alias="externalURL")
+    alerts: list[AlertmanagerAlert] = Field(min_length=1, max_length=1000)
+
+
+WebhookAction = Literal["created", "attached", "reopened", "duplicate", "resolved",
+                        "resolved_unknown", "already_resolved"]
+
+
+class WebhookResult(BaseModel):
+    fingerprint: str
+    alertname: str
+    action: WebhookAction
+    incident_id: uuid.UUID | None
+
+
+class WebhookResponse(BaseModel):
+    processed: int
+    results: list[WebhookResult]

@@ -8,12 +8,11 @@ comes and goes; an incident is the *record* that something went wrong:
 - everything that happened in between.
 
 The service stores incidents in PostgreSQL ([docs/database.md](database.md)) and offers an API to
-open, list, update and annotate them.
+open, list, update and annotate them. Since Milestone 4.3, **Alertmanager opens and resolves
+incidents automatically** through a webhook ([below](#alertmanager-webhook)), with deduplication,
+severity classification and MTTD / MTTA / MTTR.
 
-**Coming later:**
-- **Milestone 4.3:** Alertmanager opens and resolves incidents automatically, with deduplication,
-  severity classification and MTTD/MTTR.
-- **Milestone 4.4:** runbooks and postmortems built on these records.
+**Coming later:** runbooks and postmortems built on these records (Milestone 4.4).
 
 ## Concepts in plain English
 
@@ -60,9 +59,11 @@ Base address: `http://localhost:8004` (locally, or through port-forward). Intera
 | Method and path | What it does | Success | Errors |
 |---|---|---|---|
 | `POST /incidents` | Open an incident | 201 + incident with timeline | 422 invalid input |
-| `GET /incidents` | List, newest first. Filters: `status`, `service`, `severity`; paging: `limit` (1–200, default 50), `offset` | 200 `{items, total, limit, offset}` | 422 |
-| `GET /incidents/{id}` | One incident with its timeline | 200 | 404, 422 (not a UUID) |
-| `PATCH /incidents/{id}` | Change `status` and/or `severity` | 200 | 404, 409 not allowed, 422 |
+| `GET /incidents` | List, newest first. Filters: `status`, `service`, `severity`, `source` (`manual` / `alertmanager`); paging: `limit` (1–200, default 50), `offset` | 200 `{items, total, limit, offset}` | 422 |
+| `GET /incidents/stats?days=7` | Counts by status, severity and source, plus MTTD / MTTA / MTTR ([below](#reliability-metrics-mttd-mtta-mttr)) | 200 | 422 |
+| `GET /incidents/{id}` | One incident with its timeline and its alerts | 200 | 404, 422 (not a UUID) |
+| `PATCH /incidents/{id}` | Change `status`, `severity` and/or `started_at` (correct when the problem really began) | 200 | 404, 409 not allowed, 422 |
+| `POST /webhooks/alertmanager` | For Alertmanager only: alert notifications ([below](#alertmanager-webhook)). Needs `Authorization: Bearer <token>` | 200 + what was done per alert | 401, 422, 503 |
 | `POST /incidents/{id}/notes` | Add a note to the timeline (allowed even when closed) | 201 + the event | 404, 422 |
 | `GET /health` | Liveness: the process is up (does **not** check the database) | 200 | |
 | `GET /ready` | Readiness: runs `SELECT 1` on the database | 200 | 503 database unreachable |
@@ -115,6 +116,131 @@ id kind           message                                      actor
 An invalid change, e.g. closing an incident that isn't resolved, makes `Invoke-RestMethod` throw an
 error whose message is the 409 detail: `Cannot change status from 'open' to 'closed'. Allowed: acknowledged, resolved`.
 
+## Alertmanager webhook
+
+Every IncidentLens alert goes to Discord **and** to `POST /webhooks/alertmanager`
+(see [notifications.md](notifications.md#how-it-works)). incident-manager turns alerts into incidents:
+
+```
+FIRING alert
+  ├─ seen before (same fingerprint + start time)?        → duplicate: nothing changes
+  ├─ an open/acknowledged incident for the same service?   → attached to it (correlation)
+  ├─ that service's incident resolved < 30 min ago?        → reopened (flapping)
+  └─ otherwise                                             → new incident (source = alertmanager)
+  then: classify the alert; if it is worse than the incident, raise the incident's severity
+
+RESOLVED alert
+  └─ mark it resolved; when ALL the incident's alerts are resolved → auto-resolved
+     (resolved_at = when the last alert ended; closing stays a human decision)
+```
+
+| Rule | Why |
+|---|---|
+| **One incident per service at a time** | One outage fires several alerts (ServiceDown, NoAvailablePods, HighErrorRate...). They are one problem, so one record, with all alerts attached as evidence for the investigation. |
+| **The database enforces it** | A *partial unique index* on `dedup_key` (the service) covers only `open` / `acknowledged` incidents. If two notifications arrive at the same moment, the second insert fails, and the notification is processed again and attaches to the first. A test sends 8 at once: always exactly 1 incident. |
+| **Idempotent** | Alertmanager re-sends every hour while an alert fires, and retries failures. Seen alerts change nothing, so re-sends are harmless. |
+| **Reopen window (30 min, `REOPEN_WINDOW_MINUTES`)** | A problem that comes back right after recovery is the same incident ("flapping"), not a new one. After the window, or once closed, it's a new incident. |
+| **Auto-resolve, never auto-close** | Recovery is a fact the alerts know. Closing means "follow-up done" (postmortem), which only a human can say. |
+| **Manual incidents don't absorb alerts** | Only incidents opened by Alertmanager are matched (`dedup_key` is empty on manual ones). |
+| **Only IncidentLens alerts** | Built-in Kubernetes alerts are routed to `null`; they don't create incidents. |
+
+Timeline entries made by the webhook have `actor = alertmanager`, e.g.:
+
+```
+created          Incident opened with severity sev2 (IncidentLensContainerRestarting is a degraded alert on tier-1 service payments)
+alert_firing     IncidentLensContainerRestarting firing: payments keeps restarting
+alert_firing     IncidentLensServiceDown firing: payments is down
+severity_changed Severity changed from sev2 to sev1 (raised: IncidentLensServiceDown is an outage alert on tier-1 service payments)
+alert_resolved   IncidentLensContainerRestarting resolved
+alert_resolved   IncidentLensServiceDown resolved
+status_changed   Auto-resolved: all alerts cleared
+```
+
+The response lists what happened to each alert: `created`, `attached`, `reopened`, `duplicate`,
+`resolved`, `already_resolved`, or `resolved_unknown` (a resolve for an alert never seen, e.g. it
+fired while incident-manager was down). The same counts are in the metric
+`incident_webhook_alerts_total{action}`.
+
+### Severity classification
+
+A fixed rule in `app/classification.py`, with no AI. It is explainable, and it's the baseline the
+AI is compared against in Phase 6. Two questions: what kind of problem is the alert about
+(**category**), and how important is the service (**tier**)?
+
+| Category | Alerts | Tier 1 (orders, payments) | Tier 2 (inventory, incident-manager, others) |
+|---|---|---|---|
+| **outage**: users can't use it | ServiceDown, NoAvailablePods, HighErrorRate, AvailabilityBudgetFastBurn | **sev1** | sev2 |
+| **degraded**: served, but badly | HighLatency, LatencyBudgetFastBurn, both SlowBurns, OOMKilled, ContainerRestarting | sev2 | sev3 |
+| **risk**: no user impact yet | ImagePullFailure, MemoryNearLimit, CPUThrottling, IncidentWebhookFailing | sev4 | sev4 |
+
+- An alert that isn't in the table uses its `severity` label: `critical` → degraded, otherwise risk. A test fails if an alert rule in the repository is missing from the table, so new rules are classified on purpose.
+- Tiers come from the `SERVICE_TIERS` setting (JSON), not from code.
+- An incident's severity is its **worst** alert's. It goes **up** automatically when a worse alert joins, and never down: only a human lowers it (`PATCH`).
+
+### Create the webhook token (once per cluster)
+
+Alertmanager proves who it is with a bearer token. The same random value is stored in **two**
+Secrets, one per namespace (a Secret can only be used inside its own namespace):
+
+```powershell
+function New-RandomPassword {
+    $bytes = [byte[]]::new(24)
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    [Convert]::ToBase64String($bytes).Replace('+', 'x').Replace('/', 'y')
+}
+function New-WebhookToken {
+    $token = New-RandomPassword
+    foreach ($ns in "monitoring", "incidentlens") {
+        kubectl --context kind-incidentlens -n $ns create secret generic incident-manager-webhook --from-literal=token=$token
+    }
+    Remove-Variable token
+}
+New-WebhookToken
+```
+
+Expected: `secret/incident-manager-webhook created` twice. Check both show `token: 32 bytes`:
+`kubectl --context kind-incidentlens -n monitoring describe secret incident-manager-webhook` (and `-n incidentlens`).
+
+- incident-manager reads it as `WEBHOOK_TOKEN` (required, at least 16 characters; `secretEnv` in its values file).
+- Alertmanager reads it from the mounted file `/etc/alertmanager/secrets/incident-manager-webhook/token` (`credentials_file`); the token never appears in its configuration. Create the Secret **before** `helm upgrade` of the monitoring stack.
+- The service compares tokens with `secrets.compare_digest`, which takes the same time however many characters match, so the token can't be guessed by timing responses.
+- **Rotate:** delete both Secrets, run `New-WebhookToken` again, then restart both sides: `kubectl -n incidentlens rollout restart deployment/incident-manager` and `kubectl -n monitoring delete pod alertmanager-monitoring-kube-prometheus-alertmanager-0`.
+
+### Try it with a test alert
+
+`amtool` (inside the Alertmanager pod) can inject a fake alert. It goes through the real path,
+so it also posts to Discord: that's why the summary says TEST.
+
+```powershell
+$p = "alertmanager-monitoring-kube-prometheus-alertmanager-0"
+$start = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+$end = (Get-Date).ToUniversalTime().AddMinutes(30).ToString("yyyy-MM-ddTHH:mm:ssZ")
+kubectl --context kind-incidentlens -n monitoring exec $p -c alertmanager -- amtool alert add --alertmanager.url=http://localhost:9093 `
+    alertname=IncidentLensServiceDown service=payments severity=critical namespace=incidentlens `
+    '--annotation=summary="TEST payments is down"' "--start=$start" "--end=$end"
+```
+
+About 10–20 s later the incident exists (`GET /incidents?source=alertmanager`). To resolve it, run
+the same command with the **same** `--start` and `--end` set to now: about a minute later the
+incident is auto-resolved. (amtool may print a warning about a "new parser": harmless.)
+
+## Reliability metrics: MTTD, MTTA, MTTR
+
+| Metric | From → to | Meaning |
+|---|---|---|
+| **MTTD** (mean time to detect) | `started_at` → `detected_at` | How long the problem existed before monitoring noticed |
+| **MTTA** (mean time to acknowledge) | `detected_at` (or `created_at`) → `acknowledged_at` | How long until a human responded |
+| **MTTR** (mean time to recover) | `started_at` → `resolved_at` | How long users were affected |
+
+- `detected_at` = the earliest alert's start time (when Prometheus declared the problem).
+- `started_at` = when the problem really began. For alert incidents it starts equal to `detected_at`, so **MTTD is 0 until someone corrects it**: Prometheus only fires after an alert's `for:` time, and doesn't say when the problem really began. Correct it when you find the real start (logs, deploy time): `PATCH /incidents/{id}` with `{"started_at": "..."}`; it must not be after `detected_at`. In Milestone 4.6 the chaos tests set it to the exact moment the fault was injected, which makes MTTD meaningful.
+- `GET /incidents/stats?days=7` returns count, mean and max for each, over incidents created in the last N days, plus counts by status, severity and source.
+- Prometheus: `incident_time_to_resolve_seconds{severity}` (histogram, observed whenever an incident is resolved) and `incidents_active{severity}` (open + acknowledged, read from the database at each scrape). The **IncidentLens: SLOs and error budgets** dashboard has an "Incidents" row with both plus the webhook actions.
+
+```powershell
+Invoke-RestMethod "http://localhost:8004/incidents/stats?days=7" | ConvertTo-Json -Depth 3
+```
+
 ## Data model
 
 ```
@@ -124,11 +250,20 @@ incidents                                  incident_events (the timeline)
 │ title, service, summary      │◄──────────│ incident_id  UUID FK (cascade) │
 │ severity  sev1..sev4  CHECK  │           │ at           timestamptz      │
 │ status    open..closed CHECK │           │ kind  created|status_changed| │
-│ started_at   (problem began) │           │       severity_changed|note   │
-│ created_at   (recorded)      │           │ message, actor               │
-│ acknowledged_at, resolved_at │           └──────────────────────────────┘
-│ closed_at, updated_at        │
-└──────────────────────────────┘
+│ source  manual|alertmanager  │           │  severity_changed|note|       │
+│ dedup_key (service; unique   │           │  alert_firing|alert_resolved| │
+│   while open/acknowledged)   │           │  start_time_changed           │
+│ started_at   (problem began) │           │ message, actor               │
+│ detected_at  (alert fired)   │           └──────────────────────────────┘
+│ created_at   (recorded)      │
+│ acknowledged_at, resolved_at │           incident_alerts (4.3)
+│ closed_at, updated_at        │ 1       * ┌──────────────────────────────┐
+└──────────────────────────────┘◄──────────│ fingerprint + starts_at UNIQUE│
+                                            │ alertname, status firing|resolved│
+                                            │ category, severity (classified) │
+                                            │ labels, annotations (JSONB)   │
+                                            │ ends_at, last_seen_at         │
+                                            └──────────────────────────────┘
 ```
 
 Design decisions:
@@ -148,11 +283,14 @@ services/incident-manager/
 │   ├── db.py            Engine (connection pool) and one session per request
 │   ├── db_models.py     The tables (SQLAlchemy)
 │   ├── models.py        API request/response shapes (Pydantic)
-│   ├── incidents.py     Business rules: create, lifecycle, timeline (reused by 4.3's webhook)
+│   ├── incidents.py     Business rules: create, lifecycle, timeline, stats
+│   ├── alert_ingest.py  Alerts → incidents: dedup, correlation, reopen, auto-resolve (4.3)
+│   ├── classification.py  Severity rule: category × service tier (4.3)
+│   ├── webhook.py       POST /webhooks/alertmanager + bearer token check (4.3)
 │   ├── routes.py        HTTP endpoints → incidents.py
 │   ├── migrate.py       `python -m app.migrate`: wait for the DB, then apply migrations
 │   └── metrics.py, middleware.py, logging_config.py, tracing.py   (same as the other services)
-├── migrations/          Alembic: env.py + versions/0001_create_incidents.py
+├── migrations/          Alembic: env.py + versions/0001_create_incidents.py, 0002_alert_incidents.py
 ├── alembic.ini
 └── tests/               pytest against a real PostgreSQL (testcontainers)
 ```
@@ -175,7 +313,12 @@ kubectl --context kind-incidentlens -n incidentlens logs deploy/incident-manager
 # INFO [app.migrate] Database schema is up to date
 ```
 
-To change the schema later (Milestone 4.3 does this):
+Migration `0002` (Milestone 4.3) was the first change to a database with data in it: new columns
+are nullable or have a default, and the CHECK constraint on event kinds was replaced. A test
+upgrades a database that already holds incidents, inserts a row the way the *previous* code
+version would (without `source`), and downgrades again.
+
+To change the schema:
 
 1. Change `app/db_models.py`.
 2. Add a migration (from `services/incident-manager`, with a local database running):
@@ -220,7 +363,7 @@ The tests use a **real PostgreSQL**: [testcontainers](https://testcontainers.com
 throwaway `postgres:19.0-trixie` container for the run and removes it afterwards, on your PC and
 in GitHub Actions. **Docker Desktop must be running.**
 - The first run downloads the image.
-- After that, the 88 tests take about 20 s.
+- After that, the 147 tests take about 25 s.
 
 They cover:
 - every endpoint, filter and paging
@@ -228,8 +371,11 @@ They cover:
 - 404 and 422 errors
 - the timeline
 - `/ready` and the API with the database down (503)
-- the migrations matching the code, and the database's own CHECK constraints
+- the migrations matching the code, the database's own CHECK constraints, and 0001 → 0002 on existing data
 - metrics and traces, including SQL spans
+- the webhook: auth, payload validation, deduplication, correlation, severity raising, auto-resolve, reopen, idempotency, 8 simultaneous notifications
+- severity classification, including that every alert rule in the repository is classified
+- MTTD / MTTA / MTTR statistics and `started_at` corrections
 
 Why not SQLite? It differs from Postgres in types, time zones and constraints, so tests could pass
 on SQLite and fail in production.
@@ -252,7 +398,8 @@ real traffic (they need more than 0.05 requests per second).
 - Least privilege: the `incident_manager` role owns only the `incidents` database; it is not a superuser.
 - Only incident-manager pods can reach Postgres (NetworkPolicy).
 - Input validation on every field: lengths, allowed values, a time zone on times, no future start times.
-- **No authentication yet:** the API is reachable only inside the cluster (ClusterIP). 4.3 adds a token for the Alertmanager webhook.
+- The webhook requires a bearer token (Secret `incident-manager-webhook`), compared in constant time.
+- **The rest of the API has no authentication yet:** it is reachable only inside the cluster (ClusterIP).
 
 ## Troubleshooting
 
@@ -265,4 +412,21 @@ real traffic (they need more than 0.05 requests per second).
 | API answers 503 `Database unavailable` | Postgres is down or restarting. The service reconnects by itself when it's back. |
 | Local: `ValidationError ... database_password` at start | Set `DATABASE_PASSWORD` in `.env` (copy `.env.example`). |
 | Tests fail with `Error while fetching server API version` / Docker errors | Docker Desktop isn't running. Start it, then rerun pytest. |
+| No incident appears for an alert | Is the alert an `IncidentLens…` one? Check incident-manager's log for `Alert ... ->` lines, and Alertmanager's: `kubectl -n monitoring logs alertmanager-monitoring-kube-prometheus-alertmanager-0 -c alertmanager \| Select-String webhook`. The **IncidentLensIncidentWebhookFailing** alert fires in Discord if deliveries keep failing ([alerts.md](alerts.md#incidentlensincidentwebhookfailing)). |
+| `Rejected webhook call: missing or wrong token` | The two `incident-manager-webhook` Secrets differ. Recreate both with `New-WebhookToken` and restart both sides ([above](#create-the-webhook-token-once-per-cluster)). |
+| Pod `CreateContainerConfigError` after 4.3 | The Secret `incident-manager-webhook` is missing in `incidentlens`. |
+| Alertmanager pod stuck in `ContainerCreating` | The Secret `incident-manager-webhook` is missing in `monitoring`. |
+| A resolved alert didn't resolve the incident | Another alert of the same incident is still firing (all must clear), or the incident was already resolved by hand. `GET /incidents/{id}` lists each alert's status. |
+| MTTD is always 0 | Expected until `started_at` is corrected ([above](#reliability-metrics-mttd-mtta-mttr)). |
 | No SQL spans in traces | SQLAlchemy must stay on 2.0.x: `opentelemetry-instrumentation-sqlalchemy` 0.66b3 silently does nothing on 2.1 (see `requirements.txt`). |
+
+## Measured (2026-12-06, test alerts through the real Alertmanager)
+
+| Step | Result |
+|---|---|
+| Migration 0002 on the live database | Ran in the init container; the existing incident kept its data and became `source=manual` |
+| ContainerRestarting (warning) fired for payments | Incident created about 15 s later, severity **sev2** (degraded, tier 1) |
+| ServiceDown (critical) fired 20 s later | **Attached** to the same incident; severity raised **sev2 → sev1**, reason in the timeline |
+| Both alerts resolved | Incident **auto-resolved** about 1 min later (Alertmanager's group interval); `resolved_at` = the alerts' end time, not the arrival time |
+| ServiceDown fired again 1 min after recovery | The same incident **reopened** ("fired again 1 min after the incident was resolved"), 3 alerts attached; still 1 incident |
+| Webhook deliveries | 5 sent by Alertmanager, 0 failed |

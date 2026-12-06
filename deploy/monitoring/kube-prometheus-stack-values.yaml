@@ -64,9 +64,10 @@ prometheus:
 # Receives alerts from Prometheus, groups them and sends IncidentLens alerts to Discord.
 # Guide: docs/notifications.md. CI checks this section with amtool.
 #
-# REQUIRED before install/upgrade: the Secret with the Discord webhook URL (never in Git):
-#   kubectl -n monitoring create secret generic alertmanager-discord --from-literal=webhook-url=<URL>
-# Without it the Alertmanager pod stays in ContainerCreating.
+# REQUIRED before install/upgrade: two Secrets (never in Git). Without them the Alertmanager
+# pod stays in ContainerCreating.
+#   alertmanager-discord       the Discord webhook URL       (docs/notifications.md)
+#   incident-manager-webhook   the incident webhook token    (docs/incident-manager.md)
 alertmanager:
   # Routing: which alerts go to which receiver, and how they are grouped.
   # (Helm replaces whole lists, so `routes` and `receivers` repeat the chart's defaults.)
@@ -89,6 +90,17 @@ alertmanager:
           group_wait: 30s       # wait for related alerts before the first notification
           group_interval: 5m    # how often to send updates for a group
           repeat_interval: 4h   # re-send while still firing
+          continue: true        # keep matching: the same alerts also go to the next route
+        # The same alerts, to incident-manager, which turns them into incidents (Milestone 4.3).
+        # Faster than Discord: incidents should open and resolve close to the real times.
+        # Re-sends are harmless: the webhook ignores alerts it has already recorded.
+        - receiver: "incident-manager"
+          matchers:
+            - alertname =~ "IncidentLens.+"
+          group_by: ["alertname", "service"]
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 1h
     receivers:
       - name: "null"
       - name: "incidentlens"
@@ -98,6 +110,17 @@ alertmanager:
             send_resolved: true # also post when the alert clears
             title: '{{ template "incidentlens.discord.title" . }}'
             message: '{{ template "incidentlens.discord.message" . }}'
+      - name: "incident-manager"
+        webhook_configs:
+          - url: http://incident-manager.incidentlens.svc:8004/webhooks/alertmanager
+            send_resolved: true     # resolved alerts auto-resolve the incident
+            max_alerts: 0           # 0 = send every alert in the group
+            timeout: 10s
+            http_config:
+              # Sends "Authorization: Bearer <token>"; the token is read from the mounted Secret.
+              authorization:
+                type: Bearer
+                credentials_file: /etc/alertmanager/secrets/incident-manager-webhook/token
     templates:
       - "/etc/alertmanager/config/*.tmpl"
 
@@ -122,9 +145,10 @@ alertmanager:
       {{- end }}
 
   alertmanagerSpec:
-    # Mounts Secret "alertmanager-discord" at /etc/alertmanager/secrets/alertmanager-discord/.
+    # Each Secret is mounted at /etc/alertmanager/secrets/<name>/.
     secrets:
       - alertmanager-discord
+      - incident-manager-webhook
     resources:
       requests:
         cpu: 10m

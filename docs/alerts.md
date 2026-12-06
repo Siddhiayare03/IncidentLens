@@ -45,11 +45,12 @@ The four **error budget** alerts (`IncidentLens…BudgetFastBurn` / `…SlowBurn
 | [IncidentLensNoAvailablePods](#incidentlensnoavailablepods) | A Deployment has 0 available pods | 2m | critical | bad config, crash loop |
 | [IncidentLensHighErrorRate](#incidentlenshigherrorrate) | > 5% of requests return 5xx (with > ~3 requests/min) | 5m | critical | DB connection exhaustion |
 | [IncidentLensHighLatency](#incidentlenshighlatency) | P95 latency > 500 ms (with > ~3 requests/min) | 5m | warning | latency injection |
-| [IncidentLensImagePullFailure](#incidentlensimagepullfailure) | Container stuck in `ErrImagePull` / `ImagePullBackOff` | 2m | critical | bad container image |
+| [IncidentLensImagePullFailure](#incidentlensimagepullfailure) | Container **or init container** stuck in `ErrImagePull` / `ImagePullBackOff` | 2m | critical | bad container image |
 | [IncidentLensContainerRestarting](#incidentlenscontainerrestarting) | More than 2 restarts in 15 minutes | – | warning | crash loop |
 | [IncidentLensOOMKilled](#incidentlensoomkilled) | Last exit was `OOMKilled` and it restarted in the last 10 minutes | – | warning | OOM |
 | [IncidentLensMemoryNearLimit](#incidentlensmemorynearlimit) | Memory > 90% of the limit | 5m | warning | OOM (early warning) |
 | [IncidentLensCPUThrottling](#incidentlenscputhrottling) | Throttled in > 50% of CPU periods | 10m | warning | CPU throttling |
+| [IncidentLensIncidentWebhookFailing](#incidentlensincidentwebhookfailing) | Alertmanager can't deliver alerts to incident-manager's webhook | 5m | warning | (monitors the incident pipeline itself) |
 
 Design notes:
 
@@ -57,6 +58,8 @@ Design notes:
 - **Minimum traffic.** The error and latency alerts need more than 0.05 requests/second; otherwise 1 failure out of 2 requests would be "50% errors".
 - **A correct `service` label.** Kubernetes metrics (from kube-state-metrics and cAdvisor) carry `service="<the exporter>"`, which is misleading. The rules aggregate by `container` or `deployment` and copy that name into `service` with `label_replace`.
 - **`ErrImagePull` ↔ `ImagePullBackOff`.** Kubernetes switches between the two while retrying. The rule ignores the `reason` so the alert stays one steady series and its `for:` timer isn't restarted at every switch.
+- **Init containers.** incident-manager's image is pulled first by its `migrations` init container; the app container then only waits in `PodInitializing`, which the first half of ImagePullFailure doesn't see. A second half (`or`) watches `kube_pod_init_container_status_waiting_reason` and takes the service name from the pod name (`incident-manager-767b94c466-72xqr` → `incident-manager`). Added in 4.3 after this gap was found in 4.2.
+- **Every alert also becomes an incident.** Alertmanager sends each IncidentLens alert to Discord *and* to incident-manager, which opens, correlates and resolves incidents ([incident-manager.md](incident-manager.md#alertmanager-webhook)). Each alert is classified there as an outage, degraded or risk alert; a new alert rule must be added to `ALERT_CATEGORIES` in `app/classification.py` (a test fails otherwise).
 - kube-prometheus-stack also ships general alerts (`KubePodCrashLooping`, `KubeContainerWaiting`...) that can fire for the same problem later. They stay on; ours are faster, service-aware and have runbooks.
 
 ## Files
@@ -210,7 +213,8 @@ In Grafana: the Service Overview dashboard, the **Kubernetes events** panel, and
 ### IncidentLensImagePullFailure
 - **Means:** Kubernetes can't get the container image, so the new pod never starts.
 - **Likely causes:** wrong image tag in the values file, image not loaded into kind (`kind load docker-image ...`), typo in the image name.
-- **Check:** `describe pod <pod>` (the event says which image failed), and whether the tag exists: `docker manifest inspect ghcr.io/siddhiayare03/incidentlens-<service>:<tag>`. Fix the tag in Git, or revert the deploy commit ([gitops.md](gitops.md#roll-back)).
+- **Check:** `describe pod <pod>` (the event says which image failed), and whether the tag exists: `docker manifest inspect ghcr.io/siddhiayare03/incidentlens-<service>:<tag>`. Fix the tag in Git, or revert the deploy commit ([gitops.md](gitops.md#roll-back)). If the alert's `container` is `migrations`, it's the init container: the pod shows `Init:ImagePullBackOff`.
+- **New package on GHCR?** A first push creates a private package; the cluster can't pull it until it is made public.
 
 ### IncidentLensContainerRestarting
 - **Means:** the container keeps exiting and Kubernetes keeps restarting it (often `CrashLoopBackOff`).
@@ -231,6 +235,12 @@ In Grafana: the Service Overview dashboard, the **Kubernetes events** panel, and
 - **Likely causes:** more load, an expensive code path, a CPU limit that is too low.
 - **Check:** dashboard **CPU throttling** and **P95 latency** (is it hurting users?), **Request rate** (more traffic?).
 - **Normal after a deploy:** a starting Python service briefly needs more CPU than its limit (loading FastAPI and OpenTelemetry), so this alert (and the chart's own `CPUThrottlingHigh`, severity info) can show as **Pending** for a minute or two after pods restart. The 10-minute `for:` keeps it from firing; it only fires if throttling continues.
+
+### IncidentLensIncidentWebhookFailing
+- **Means:** Alertmanager tried to send alerts to incident-manager (`POST /webhooks/alertmanager`) and failed even after retrying. Alerts still reach Discord, but **incidents are not being recorded**, so MTTR and history will have gaps.
+- **Likely causes:** incident-manager is down or not ready (its database is down); the token in the two `incident-manager-webhook` Secrets differs (the service answers 401); a wrong URL after a config change.
+- **Check:** `kubectl -n incidentlens get pods -l app.kubernetes.io/name=incident-manager`; its log (`Rejected webhook call` means a token mismatch); Alertmanager's log: `kubectl -n monitoring logs alertmanager-monitoring-kube-prometheus-alertmanager-0 -c alertmanager | Select-String webhook`. See [incident-manager.md](incident-manager.md#troubleshooting).
+- **After fixing:** alerts that fired meanwhile are delivered again on Alertmanager's next repeat (within 1 hour) if still firing. Ones that ended in between are lost: open those incidents by hand if they matter.
 
 ## Troubleshooting
 
