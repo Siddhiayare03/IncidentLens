@@ -95,6 +95,51 @@ service:slo_latency_burn_rate:1h                      # how fast the latency bud
 1 - service:sli_availability_errors:ratio_rate7d      # 7-day availability, e.g. 0.9993
 ```
 
+## Try it: starve a service of CPU
+
+Our services can't return 5xx on demand yet (a fault-injection switch comes in Milestone 4.6), and a service that is completely down records nothing. A realistic failure that needs no code change is **CPU starvation**: shrink the CPU of the *running* payments pod. Requests get slower and the **latency** budget burns. It only touches the local cluster and is undone with one command.
+
+Kubernetes (v1.35+) can **resize a running pod in place**, without restarting it. Argo CD watches the Deployment, not single pods, so no pause is needed.
+
+```powershell
+$pod = kubectl --context kind-incidentlens -n incidentlens get pod -l app.kubernetes.io/instance=payments -o jsonpath='{.items[0].metadata.name}'
+@"
+spec:
+  containers:
+    - name: payments
+      resources:
+        requests:
+          cpu: 5m
+        limits:
+          cpu: 5m
+"@ | Set-Content "$env:TEMP\cpu-starve.yaml"
+kubectl --context kind-incidentlens -n incidentlens patch pod $pod --subresource resize --patch-file "$env:TEMP\cpu-starve.yaml"
+```
+
+- `5m` = 5 millicores, 0.5 % of one CPU core (Git says 250m). Expected: `pod/payments-... patched`, then Kubernetes events `ResizeStarted` / `ResizeCompleted` and no restart.
+- Watch the SLO dashboard (payments: latency burn rate, "fast enough") and Discord. Keep the PC awake: sleep freezes the whole cluster, Prometheus included.
+
+**Undo:** delete the pod. The Deployment creates a fresh one with Git's values (250m):
+
+```powershell
+kubectl --context kind-incidentlens -n incidentlens delete pod $pod
+```
+
+**Always undo before shutting down.** The resize belongs to that pod and survives a cluster restart; at 5m CPU, Python can't even finish starting, so payments stays down after the next boot (that happened once: `ServiceDown`, `NoAvailablePods` and `ContainerRestarting` fired until the pod was deleted).
+
+### Measured (2026-12-05)
+
+| Run | Effect on payments | Alerts |
+|---|---|---|
+| 20m CPU, ~15 min (the PC then went to sleep) | Throttled in ~22 % of CPU periods; P95 latency 0.01 s → 0.24 s, under the 0.5 s line | None: users would barely notice |
+| 5m CPU, ~32 min | 10–18 % of requests slower than 0.5 s; latency burn rate (1 h) climbed to 6.8 | `IncidentLensHighLatency` fired after ~6 min (22:10–22:25). Fast burn (> 14.4) did **not** fire: most requests still finished in time |
+
+What it taught:
+
+- **Throttled is not the same as slow for users.** These requests need very little CPU, so even 2 % of a core answers within 0.25 s. That is why the SLO, not CPU throttling, decides whether to page.
+- **Early in a window, small incidents look huge.** The 7-day window held only ~7 hours of traffic (2,435 payments requests). 1 % of that is 24 allowed slow requests; the test made 57, so the budget showed **−133 %** ("SLO missed"). With a full week of traffic (~100,000+ requests) the same 57 would be ~3–5 % of the budget. It recovered as normal traffic filled the window.
+- **Burn-rate alerts are tuned for a full window.** A moderate, steady slowdown (burn rate ~7) is below the fast-burn line (14.4) and needs hours above 6 for the slow-burn alert. It is the symptom alert `IncidentLensHighLatency` that caught it.
+
 ## Error budget policy
 
 What we agreed to do, by budget remaining (either SLO, any service):
@@ -162,6 +207,7 @@ General first steps: open the SLO dashboard (which service, which SLO, since whe
 | Budget jumped down after a test | The test spent real budget | Expected: the 7-day window "forgets" it after 7 days. Test against the [error budget policy](#error-budget-policy) |
 | Burn rate is high but no alert | Traffic below 0.05 req/s, or the `for:` time not reached | Check `service:sli_requests:rate5m`; wait |
 | A total outage didn't move the availability SLI | Requests never reached the service, so nothing was counted | Expected blind spot of server-side SLIs; `ServiceDown` / `NoAvailablePods` alert instead |
-| 7-day numbers look "too good" right after setup | The window only contains the data collected so far | Wait; after 7 days the window is full |
+| 7-day numbers look "too good" (or a small test looks catastrophic) right after setup | The window only contains the data collected so far, so the budget (1 % of *those* requests) is small | Wait; after 7 days the window is full. See [Measured](#measured-2026-12-05) |
+| payments down after a restart, CPU shows `5m` | A CPU-starvation test was not undone before shutting down | `kubectl ... -n incidentlens delete pod <payments pod>` |
 | Prometheus data gone after a restart | No persistent volume (before Milestone 4.1) | `kubectl ... -n monitoring get pvc` should show the Prometheus volume `Bound` |
 | `promtool test` FAILED with `4.999999E-01` vs `5E-01` | Floating-point rounding | Compare with `round(<expr>, 0.001)` as in the test file |
