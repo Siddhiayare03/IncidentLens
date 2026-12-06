@@ -1,0 +1,27 @@
+# A firewall rule for the database pod: only incident-manager pods may connect to port 5432.
+# Every other pod (orders, payments, inventory, the traffic generator...) is refused.
+# Milestone 4.5 adds orders here when it moves to PostgreSQL.
+#
+# How it works: once a NetworkPolicy selects a pod for Ingress, all incoming traffic to that
+# pod is blocked except what a policy allows. kind's network plugin (kindnet) enforces it.
+# Probes are not affected: pg_isready runs inside the container itself.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: incidentlens
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: incident-manager
+      ports:
+        - protocol: TCP
+          port: 5432

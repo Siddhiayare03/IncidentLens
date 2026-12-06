@@ -1,0 +1,33 @@
+# Incident Manager: only the settings that differ from the chart defaults.
+# Image: built and pushed to GHCR by CI (.github/workflows/ci.yaml, docs/ci-cd.md).
+# Guide: docs/incident-manager.md. Needs PostgreSQL (deploy/postgres/, docs/database.md).
+image:
+  repository: ghcr.io/siddhiayare03/incidentlens-incident-manager
+  tag: "sha-21f4de8"
+port: 8004
+
+# Helm replaces the whole env map, so the chart's defaults are repeated here.
+env:
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  TRACING_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://alloy.monitoring.svc:4318"
+  DATABASE_HOST: "postgres.incidentlens.svc"
+  DATABASE_PORT: "5432"
+  DATABASE_NAME: "incidents"
+  DATABASE_USER: "incident_manager"
+
+# The app role's password, from the hand-made Secret (never in Git).
+secretEnv:
+  DATABASE_PASSWORD:
+    secretName: postgres-credentials
+    key: app-password
+
+# Before the app starts: wait for PostgreSQL, then apply any new migrations.
+migrations:
+  enabled: true
+  command: ["python", "-m", "app.migrate"]
+
+# /ready runs a database query: allow a little longer than the default 2 s.
+readinessProbe:
+  timeoutSeconds: 4

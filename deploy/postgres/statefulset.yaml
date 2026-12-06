@@ -1,0 +1,127 @@
+# PostgreSQL: the database where incident-manager stores incidents. Guide: docs/database.md.
+#
+# A StatefulSet (not a Deployment) because a database needs:
+#   - a stable identity: the pod is always called postgres-0, and is replaced, never duplicated;
+#   - its own disk: volumeClaimTemplates creates a PersistentVolumeClaim "data-postgres-0"
+#     that stays when the pod is deleted or restarted, so the data survives.
+#
+# REQUIRED before the first start: the Secret "postgres-credentials" (made by hand, never in Git):
+#   see docs/database.md, "Create the passwords". Without it the pod waits in CreateContainerConfigError.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: incidentlens
+  annotations:
+    # Safety: if this file is ever removed from Git, Argo CD must NOT delete the database.
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  serviceName: postgres
+  replicas: 1             # one primary; no replication on the local cluster
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/part-of: incidentlens
+    spec:
+      automountServiceAccountToken: false   # Postgres never talks to the Kubernetes API
+      # Postgres' own user in the official image (uid 999), never root.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      # Give Postgres time to finish writing and shut down cleanly when the pod stops.
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: postgres
+          image: postgres:19.0-trixie   # keep in step with services/incident-manager/tests/conftest.py
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            # Superuser password: for administration only (docs/database.md). The app never uses it.
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: postgres-password
+            # Password for the app's own role; used by init/01-app-role.sh on the first start.
+            - name: APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: app-password
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true   # Postgres writes only to the mounted volumes below
+            capabilities:
+              drop: ["ALL"]
+          # Startup: the first start creates the database files (initdb), which takes a few
+          # seconds. Liveness and readiness checks wait until this succeeds (up to 2.5 min).
+          # 127.0.0.1 on purpose: during initdb Postgres listens only on its local socket,
+          # so the check fails until the real server is up.
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+            periodSeconds: 5
+            failureThreshold: 30
+          # Readiness: send traffic (via the Service) only while Postgres accepts connections.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+          # Liveness: restart Postgres only if it stops answering for ~1.5 minutes.
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            # The data (PGDATA is /var/lib/postgresql/19/docker inside this folder).
+            - name: data
+              mountPath: /var/lib/postgresql
+            # Scripts that run once, on the very first start (empty data folder).
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+            # Writable scratch space needed with a read-only root filesystem.
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: init
+          configMap:
+            name: postgres-init
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+  # One PersistentVolumeClaim per pod: data-postgres-0. Deleting the StatefulSet keeps it.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        storageClassName: standard
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

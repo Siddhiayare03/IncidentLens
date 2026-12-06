@@ -26,3 +26,21 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- define "incidentlens-service.imageTag" -}}
 {{- .Values.image.tag | default .Chart.AppVersion -}}
 {{- end -}}
+
+{{/* The container's environment: plain values from .Values.env, secrets from .Values.secretEnv. */}}
+{{- define "incidentlens-service.env" -}}
+{{- if or .Values.env .Values.secretEnv -}}
+env:
+{{- range $name, $value := .Values.env }}
+  - name: {{ $name }}
+    value: {{ $value | quote }}
+{{- end }}
+{{- range $name, $ref := .Values.secretEnv }}
+  - name: {{ $name }}
+    valueFrom:
+      secretKeyRef:
+        name: {{ required (printf "secretEnv.%s.secretName is required" $name) $ref.secretName }}
+        key: {{ required (printf "secretEnv.%s.key is required" $name) $ref.key }}
+{{- end }}
+{{- end -}}
+{{- end -}}

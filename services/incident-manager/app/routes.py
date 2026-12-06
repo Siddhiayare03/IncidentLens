@@ -1,0 +1,96 @@
+"""HTTP endpoints for incidents. The rules themselves live in app/incidents.py."""
+
+import logging
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from opentelemetry import trace
+from sqlalchemy.orm import Session
+
+from app import incidents
+from app.db import get_session
+from app.db_models import Incident as IncidentRow
+from app.metrics import INCIDENT_STATUS_CHANGES, INCIDENTS_CREATED
+from app.models import (
+    Event,
+    IncidentCreate,
+    IncidentDetail,
+    IncidentPage,
+    IncidentUpdate,
+    NoteCreate,
+    Severity,
+    Status,
+)
+
+logger = logging.getLogger(__name__)
+tracer = trace.get_tracer(__name__)
+
+router = APIRouter(prefix="/incidents", tags=["incidents"])
+
+SessionDep = Annotated[Session, Depends(get_session)]
+
+
+def _get_or_404(session: Session, incident_id: uuid.UUID) -> IncidentRow:
+    incident = incidents.get_incident(session, incident_id)
+    if incident is None:
+        logger.warning("Incident %s not found", incident_id)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"Incident '{incident_id}' not found")
+    return incident
+
+
+@router.post("", response_model=IncidentDetail, status_code=status.HTTP_201_CREATED)
+def create_incident(data: IncidentCreate, session: SessionDep) -> IncidentRow:
+    with tracer.start_as_current_span("incidents.create") as span:
+        span.set_attribute("incident.service", data.service)
+        span.set_attribute("incident.severity", data.severity)
+        incident = incidents.create_incident(session, data)
+        span.set_attribute("incident.id", str(incident.id))
+    INCIDENTS_CREATED.labels(data.severity).inc()
+    logger.info("Opened incident %s (%s, %s): %s", incident.id, data.service, data.severity,
+                data.title, extra={"incident_id": str(incident.id)})
+    return incident
+
+
+@router.get("", response_model=IncidentPage)
+def list_incidents(
+    session: SessionDep,
+    status_filter: Annotated[Status | None, Query(alias="status")] = None,
+    service: Annotated[str | None, Query(max_length=63)] = None,
+    severity: Severity | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> IncidentPage:
+    items, total = incidents.list_incidents(
+        session, status=status_filter, service=service, severity=severity,
+        limit=limit, offset=offset,
+    )
+    return IncidentPage(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get("/{incident_id}", response_model=IncidentDetail)
+def get_incident(incident_id: uuid.UUID, session: SessionDep) -> IncidentRow:
+    return _get_or_404(session, incident_id)
+
+
+@router.patch("/{incident_id}", response_model=IncidentDetail)
+def update_incident(incident_id: uuid.UUID, data: IncidentUpdate, session: SessionDep) -> IncidentRow:
+    incident = _get_or_404(session, incident_id)
+    old_status = incident.status
+    try:
+        incidents.update_incident(session, incident, data)
+    except incidents.InvalidTransition as exc:
+        logger.warning("Incident %s: %s", incident_id, exc)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if incident.status != old_status:
+        INCIDENT_STATUS_CHANGES.labels(incident.status).inc()
+        logger.info("Incident %s: %s -> %s by %s", incident_id, old_status, incident.status,
+                    data.actor, extra={"incident_id": str(incident_id)})
+    return incident
+
+
+@router.post("/{incident_id}/notes", response_model=Event, status_code=status.HTTP_201_CREATED)
+def add_note(incident_id: uuid.UUID, data: NoteCreate, session: SessionDep):
+    incident = _get_or_404(session, incident_id)
+    return incidents.add_note(session, incident, data)

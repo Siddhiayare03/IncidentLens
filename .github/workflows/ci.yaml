@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false          # one failing service doesn't cancel the others
       matrix:
-        service: [orders, payments, inventory]
+        service: [orders, payments, inventory, incident-manager]
     defaults:
       run:
         working-directory: services/${{ matrix.service }}
@@ -54,6 +54,8 @@ jobs:
           cache-dependency-path: services/${{ matrix.service }}/requirements*.txt
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
+      # incident-manager's tests start a throwaway PostgreSQL container (testcontainers):
+      # GitHub's Ubuntu runners have Docker, so this works here exactly as on your PC.
       - name: Run tests
         run: pytest -v
 
@@ -69,7 +71,7 @@ jobs:
           version: v4.2.2       # same version as on the development PC
       - name: Lint and render incidentlens-service for each service
         run: |
-          for svc in orders payments inventory; do
+          for svc in orders payments inventory incident-manager; do
             echo "::group::$svc"
             helm lint deploy/helm/incidentlens-service -f deploy/helm/values/$svc.yaml
             helm template $svc deploy/helm/incidentlens-service -f deploy/helm/values/$svc.yaml -n incidentlens > /dev/null
@@ -146,7 +148,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [orders, payments, inventory]
+        service: [orders, payments, inventory, incident-manager]
     env:
       # Push only for a push event (main or a v* tag); pull requests just build and scan.
       PUBLISH: ${{ github.event_name == 'push' }}
@@ -234,7 +236,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # 6. GitOps deploy: write the new image tag into Git; Argo CD (in the cluster) deploys it.
-  #    Only for pushes to main, after all three images are pushed. See docs/gitops.md.
+  #    Only for pushes to main, after all four images are pushed. See docs/gitops.md.
   #    The commit is pushed with GITHUB_TOKEN, and GitHub never starts a workflow run for
   #    such a push, so this can't trigger itself in a loop.
   deploy:
@@ -259,7 +261,7 @@ jobs:
         run: |
           tag="sha-${GITHUB_SHA::7}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          for svc in orders payments inventory; do
+          for svc in orders payments inventory incident-manager; do
             sed -i -E "s/^(  tag: ).*/\1\"$tag\"/" "deploy/helm/values/$svc.yaml"
           done
           git diff
@@ -274,7 +276,7 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Deploy $TAG [orders, payments, inventory]" -m "Source commit: $GITHUB_SHA"
+          git commit -am "Deploy $TAG [orders, payments, inventory, incident-manager]" -m "Source commit: $GITHUB_SHA"
           # Someone may have merged meanwhile: rebase onto the latest main and retry.
           for attempt in 1 2 3; do
             if git pull --rebase origin main && git push origin HEAD:main; then
