@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     service_name: str = "incident-manager"
-    service_version: str = "0.5.0"
+    service_version: str = "0.6.0"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # "text" is easy to read on your PC; "json" is used in Kubernetes so Loki can parse it.
     log_format: Literal["text", "json"] = "text"
@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     # If a service's alert fires again within this many minutes after its incident was
     # resolved, the same incident is reopened instead of opening a new one (flapping).
     reopen_window_minutes: int = Field(default=30, ge=0, le=1440)
+
+    # ---------- Postmortem drafts (Milestone 4.4) ----------
+    # Alerts carry a runbook path (e.g. docs/runbooks/incidentlens-service-down.md); the
+    # postmortem draft links to it under this address.
+    runbook_base_url: str = "https://github.com/Siddhiayare03/IncidentLens/blob/main"
 
     def database_url(self) -> URL:
         """The SQLAlchemy connection URL. URL.create escapes special characters in the password."""

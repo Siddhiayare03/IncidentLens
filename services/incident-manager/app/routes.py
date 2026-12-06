@@ -4,11 +4,12 @@ import logging
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from opentelemetry import trace
 from sqlalchemy.orm import Session
 
-from app import incidents
+from app import incidents, postmortem
+from app.config import Settings, get_settings
 from app.db import get_session
 from app.db_models import Incident as IncidentRow
 from app.models import (
@@ -107,3 +108,24 @@ def update_incident(incident_id: uuid.UUID, data: IncidentUpdate, session: Sessi
 def add_note(incident_id: uuid.UUID, data: NoteCreate, session: SessionDep):
     incident = _get_or_404(session, incident_id)
     return incidents.add_note(session, incident, data)
+
+
+@router.get("/{incident_id}/postmortem", response_class=Response,
+            responses={200: {"content": {"text/markdown": {}},
+                             "description": "The postmortem draft, as Markdown"},
+                       404: {"description": "Incident not found"}})
+def postmortem_draft(
+    incident_id: uuid.UUID,
+    session: SessionDep,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Response:
+    """A postmortem draft for this incident, pre-filled from its record (read-only).
+
+    Same sections as docs/postmortems/TEMPLATE.md; the parts that need human judgement are TODO.
+    """
+    incident = _get_or_404(session, incident_id)
+    with tracer.start_as_current_span("incidents.postmortem") as span:
+        span.set_attribute("incident.id", str(incident_id))
+        markdown = postmortem.render(incident, runbook_base_url=settings.runbook_base_url,
+                                     generated_at=incidents.now())
+    return Response(content=markdown, media_type="text/markdown; charset=utf-8")

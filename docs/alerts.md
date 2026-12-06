@@ -1,6 +1,6 @@
 # Alerts: Prometheus rules and Alertmanager
 
-This guide covers the IncidentLens **alert rules**: what each alert means, how they are tested, and what to check first when one fires (a short **runbook** per alert).
+This guide covers the IncidentLens **alert rules**: what each alert means, how they are tested, and how they are wired. What to do when one fires is in its **runbook**: [runbooks/](runbooks/README.md).
 
 Alerts are step 1–2 of the incident lifecycle (detection and alert generation). Milestone 3.4 sends them to Discord ([notifications.md](notifications.md)); later phases build on them: Phase 4 turns each alert into an incident record, and Phase 5's AI investigation starts from one.
 
@@ -15,7 +15,7 @@ Alerts are step 1–2 of the incident lifecycle (detection and alert generation)
 | **Annotations** | Human text: `summary`, `description`, `runbook`. `{{ $labels.service }}` and `{{ $value }}` are filled in |
 | **Severity** | `critical` = users are affected, act now. `warning` = something is wrong or getting close, look today |
 | **Alertmanager** | Receives firing alerts, **groups** related ones, **routes** them to receivers (Discord, a webhook...), and lets you **silence** them |
-| **Runbook** | Short instructions: what the alert means and what to check first |
+| **Runbook** | Step-by-step instructions for one alert: confirm, find the cause, fix safely, verify. One file per alert in [runbooks/](runbooks/README.md) |
 | **MTTD** | Mean Time To Detect: how long from a problem starting until an alert fires |
 
 ## How it fits together
@@ -37,20 +37,22 @@ Alerts are step 1–2 of the incident lifecycle (detection and alert generation)
 
 All alerts only look at namespace `incidentlens` and carry a `service` label naming the affected service.
 
-The four **error budget** alerts (`IncidentLens…BudgetFastBurn` / `…SlowBurn`) live in their own file, `rules/incidentlens-slo.yaml`, and are explained, with their runbooks, in [slo.md](slo.md#burn-rate-alerts).
+The four **error budget** alerts (`IncidentLens…BudgetFastBurn` / `…SlowBurn`) live in their own file, `rules/incidentlens-slo.yaml`, and are explained in [slo.md](slo.md#burn-rate-alerts).
+
+Each alert name links to its runbook.
 
 | Alert | Fires when | For | Severity | Chaos scenario |
 |---|---|---|---|---|
-| [IncidentLensServiceDown](#incidentlensservicedown) | Prometheus can't scrape **any** pod of a service | 2m | critical | crash, bad config |
-| [IncidentLensNoAvailablePods](#incidentlensnoavailablepods) | A Deployment has 0 available pods | 2m | critical | bad config, crash loop |
-| [IncidentLensHighErrorRate](#incidentlenshigherrorrate) | > 5% of requests return 5xx (with > ~3 requests/min) | 5m | critical | DB connection exhaustion |
-| [IncidentLensHighLatency](#incidentlenshighlatency) | P95 latency > 500 ms (with > ~3 requests/min) | 5m | warning | latency injection |
-| [IncidentLensImagePullFailure](#incidentlensimagepullfailure) | Container **or init container** stuck in `ErrImagePull` / `ImagePullBackOff` | 2m | critical | bad container image |
-| [IncidentLensContainerRestarting](#incidentlenscontainerrestarting) | More than 2 restarts in 15 minutes | – | warning | crash loop |
-| [IncidentLensOOMKilled](#incidentlensoomkilled) | Last exit was `OOMKilled` and it restarted in the last 10 minutes | – | warning | OOM |
-| [IncidentLensMemoryNearLimit](#incidentlensmemorynearlimit) | Memory > 90% of the limit | 5m | warning | OOM (early warning) |
-| [IncidentLensCPUThrottling](#incidentlenscputhrottling) | Throttled in > 50% of CPU periods | 10m | warning | CPU throttling |
-| [IncidentLensIncidentWebhookFailing](#incidentlensincidentwebhookfailing) | Alertmanager can't deliver alerts to incident-manager's webhook | 5m | warning | (monitors the incident pipeline itself) |
+| [IncidentLensServiceDown](runbooks/incidentlens-service-down.md) | Prometheus can't scrape **any** pod of a service | 2m | critical | crash, bad config |
+| [IncidentLensNoAvailablePods](runbooks/incidentlens-no-available-pods.md) | A Deployment has 0 available pods | 2m | critical | bad config, crash loop |
+| [IncidentLensHighErrorRate](runbooks/incidentlens-high-error-rate.md) | > 5% of requests return 5xx (with > ~3 requests/min) | 5m | critical | DB connection exhaustion |
+| [IncidentLensHighLatency](runbooks/incidentlens-high-latency.md) | P95 latency > 500 ms (with > ~3 requests/min) | 5m | warning | latency injection |
+| [IncidentLensImagePullFailure](runbooks/incidentlens-image-pull-failure.md) | Container **or init container** stuck in `ErrImagePull` / `ImagePullBackOff` | 2m | critical | bad container image |
+| [IncidentLensContainerRestarting](runbooks/incidentlens-container-restarting.md) | More than 2 restarts in 15 minutes | – | warning | crash loop |
+| [IncidentLensOOMKilled](runbooks/incidentlens-oom-killed.md) | Last exit was `OOMKilled` and it restarted in the last 10 minutes | – | warning | OOM |
+| [IncidentLensMemoryNearLimit](runbooks/incidentlens-memory-near-limit.md) | Memory > 90% of the limit | 5m | warning | OOM (early warning) |
+| [IncidentLensCPUThrottling](runbooks/incidentlens-cpu-throttling.md) | Throttled in > 50% of CPU periods | 10m | warning | CPU throttling |
+| [IncidentLensIncidentWebhookFailing](runbooks/incidentlens-incident-webhook-failing.md) | Alertmanager can't deliver alerts to incident-manager's webhook | 5m | warning | (monitors the incident pipeline itself) |
 
 Design notes:
 
@@ -180,67 +182,9 @@ During planned work (or a test), silence an alert so it doesn't post to Discord:
 
 ## Runbooks
 
-General first steps for any alert:
+Every alert has a runbook in [docs/runbooks/](runbooks/README.md), linked from the alert's `runbook` annotation, so it appears in the Discord message. The [runbooks README](runbooks/README.md#how-to-respond-to-any-incident) also has the general incident-response steps (acknowledge, investigate, note, resolve, postmortem).
 
-```powershell
-kubectl --context kind-incidentlens -n incidentlens get pods
-kubectl --context kind-incidentlens -n incidentlens describe pod <pod>      # "Events" at the bottom
-kubectl --context kind-incidentlens -n incidentlens logs <pod> --previous   # logs of the crashed container
-```
-
-In Grafana: the Service Overview dashboard, the **Kubernetes events** panel, and **Explore → Loki** with `{namespace="incidentlens", app="<service>"}`.
-
-### IncidentLensServiceDown
-- **Means:** Prometheus can't read `/metrics` from **any** pod of the service: the service is not answering at all. (One failing pod next to a working one doesn't trigger it; see ImagePullFailure / ContainerRestarting.)
-- **Likely causes:** the process hangs or crashed, the pod is restarting, a bad configuration change.
-- **Check:** `get pods` (Running? restarts?), `logs <pod>`, and whether `/health` answers: `kubectl --context kind-incidentlens -n incidentlens port-forward svc/<service> 8001:<port>` then `Invoke-RestMethod http://localhost:8001/health`.
-
-### IncidentLensNoAvailablePods
-- **Means:** the Deployment has no ready pod: every request to the service fails.
-- **Likely causes:** scaled to 0, every pod crash-looping, readiness probe failing, image can't be pulled.
-- **Check:** `kubectl ... get deploy <service>` (READY 0/N?), then `describe pod` for the reason. If it was scaled to 0 on purpose, silence the alert.
-
-### IncidentLensHighErrorRate
-- **Means:** more than 5% of requests end with HTTP 5xx (the service's own fault).
-- **Likely causes:** a dependency failing (e.g. the database, from Phase 4), a bug in a new version, resources running out.
-- **Check:** dashboard **Responses by status code** (which route?), Loki `{namespace="incidentlens", app="<service>"} | json | level="ERROR"` (look at `exception`), Tempo `{ resource.service.name = "<service>" && span.http.status_code >= 500 }`. Was there a recent deployment? `git log --oneline -5 -- deploy/helm/values` and Argo CD's app history ([gitops.md](gitops.md#see-what-is-deployed-and-why)).
-
-### IncidentLensHighLatency
-- **Means:** the slowest 5% of requests take more than 500 ms.
-- **Likely causes:** CPU throttling, a slow dependency, too much load, injected latency (chaos test).
-- **Check:** dashboard **P95 / P99 latency** and **CPU throttling** panels; Tempo `{ resource.service.name = "<service>" && duration > 500ms }` and open a slow trace to see which step took the time.
-
-### IncidentLensImagePullFailure
-- **Means:** Kubernetes can't get the container image, so the new pod never starts.
-- **Likely causes:** wrong image tag in the values file, image not loaded into kind (`kind load docker-image ...`), typo in the image name.
-- **Check:** `describe pod <pod>` (the event says which image failed), and whether the tag exists: `docker manifest inspect ghcr.io/siddhiayare03/incidentlens-<service>:<tag>`. Fix the tag in Git, or revert the deploy commit ([gitops.md](gitops.md#roll-back)). If the alert's `container` is `migrations`, it's the init container: the pod shows `Init:ImagePullBackOff`.
-- **New package on GHCR?** A first push creates a private package; the cluster can't pull it until it is made public.
-
-### IncidentLensContainerRestarting
-- **Means:** the container keeps exiting and Kubernetes keeps restarting it (often `CrashLoopBackOff`).
-- **Likely causes:** invalid configuration (the service stops at startup with a validation error), failing liveness probe, out of memory.
-- **Check:** `logs <pod> --previous` (why the last run stopped), `describe pod` (Last State: reason and exit code).
-
-### IncidentLensOOMKilled
-- **Means:** the container used more memory than its limit and was killed (exit code 137).
-- **Likely causes:** a memory leak, a spike in work, a limit that is too low (`resources.limits.memory` in the chart, 128Mi).
-- **Check:** dashboard **Memory used vs limit**; `describe pod` shows `Last State: Terminated, Reason: OOMKilled`. Raise the limit only if normal use really needs it.
-
-### IncidentLensMemoryNearLimit
-- **Means:** memory has been above 90% of the limit for 5 minutes; an OOMKill may be coming.
-- **Check:** is memory growing steadily (leak) or flat (limit too tight)? Dashboard **Memory used vs limit** over a longer time range.
-
-### IncidentLensCPUThrottling
-- **Means:** the container wanted more CPU than its limit (250m) in more than half of the time periods, for 10 minutes. Requests get slower.
-- **Likely causes:** more load, an expensive code path, a CPU limit that is too low.
-- **Check:** dashboard **CPU throttling** and **P95 latency** (is it hurting users?), **Request rate** (more traffic?).
-- **Normal after a deploy:** a starting Python service briefly needs more CPU than its limit (loading FastAPI and OpenTelemetry), so this alert (and the chart's own `CPUThrottlingHigh`, severity info) can show as **Pending** for a minute or two after pods restart. The 10-minute `for:` keeps it from firing; it only fires if throttling continues.
-
-### IncidentLensIncidentWebhookFailing
-- **Means:** Alertmanager tried to send alerts to incident-manager (`POST /webhooks/alertmanager`) and failed even after retrying. Alerts still reach Discord, but **incidents are not being recorded**, so MTTR and history will have gaps.
-- **Likely causes:** incident-manager is down or not ready (its database is down); the token in the two `incident-manager-webhook` Secrets differs (the service answers 401); a wrong URL after a config change.
-- **Check:** `kubectl -n incidentlens get pods -l app.kubernetes.io/name=incident-manager`; its log (`Rejected webhook call` means a token mismatch); Alertmanager's log: `kubectl -n monitoring logs alertmanager-monitoring-kube-prometheus-alertmanager-0 -c alertmanager | Select-String webhook`. See [incident-manager.md](incident-manager.md#troubleshooting).
-- **After fixing:** alerts that fired meanwhile are delivered again on Alertmanager's next repeat (within 1 hour) if still firing. Ones that ended in between are lost: open those incidents by hand if they matter.
+Until Milestone 4.4 the runbooks were short sections of this page; they moved so each one can grow into a full procedure without making this guide unreadable.
 
 ## Troubleshooting
 
