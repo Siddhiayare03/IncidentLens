@@ -1,0 +1,20 @@
+# PostgreSQL: deployed by Argo CD from Git (plain manifests in deploy/postgres/).
+# Guide: docs/database.md. The password Secret is made by hand and is not managed here.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: postgres
+  namespace: argocd
+spec:
+  project: incidentlens
+  source:
+    repoURL: https://github.com/Siddhiayare03/IncidentLens.git
+    targetRevision: main
+    path: deploy/postgres
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: incidentlens
+  syncPolicy:
+    automated:
+      prune: true      # removed files are deleted, except the StatefulSet (Prune=false on it)
+      selfHeal: true   # manual changes in the cluster are undone

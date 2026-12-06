@@ -16,6 +16,20 @@ spec:
     spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.migrations.enabled }}
+      # Runs before the app container, with the same image and environment (e.g. database migrations).
+      initContainers:
+        - name: migrations
+          image: "{{ .Values.image.repository }}:{{ include "incidentlens-service.imageTag" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            {{- toYaml (required "migrations.command must be set when migrations.enabled" .Values.migrations.command) | nindent 12 }}
+          {{- include "incidentlens-service.env" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+      {{- end }}
       containers:
         - name: {{ include "incidentlens-service.name" . }}
           image: "{{ required "image.repository must be set in the service's values file" .Values.image.repository }}:{{ include "incidentlens-service.imageTag" . }}"
@@ -23,13 +37,7 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.port }}
-          {{- with .Values.env }}
-          env:
-            {{- range $name, $value := . }}
-            - name: {{ $name }}
-              value: {{ $value | quote }}
-            {{- end }}
-          {{- end }}
+          {{- include "incidentlens-service.env" . | nindent 10 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:

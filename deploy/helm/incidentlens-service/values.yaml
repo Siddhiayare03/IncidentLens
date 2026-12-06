@@ -24,6 +24,20 @@ env:
   TRACING_ENABLED: "true"
   OTEL_EXPORTER_OTLP_ENDPOINT: "http://alloy.monitoring.svc:4318"
 
+# Environment variables read from a Kubernetes Secret (passwords, tokens), so the value
+# never appears in Git or in the Deployment. Example:
+#   secretEnv:
+#     DATABASE_PASSWORD:
+#       secretName: postgres-credentials
+#       key: app-password
+secretEnv: {}
+
+# Database migrations: when enabled, an init container runs `command` with the same image
+# and environment before the app starts. The pod starts only if it succeeds.
+migrations:
+  enabled: false
+  command: []
+
 # requests = guaranteed amount; limits = maximum allowed.
 # Above the memory limit the container is killed (OOMKilled);
 # at the CPU limit it is slowed down (throttled).

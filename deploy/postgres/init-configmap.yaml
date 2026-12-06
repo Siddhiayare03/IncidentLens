@@ -1,0 +1,26 @@
+# Scripts the official Postgres image runs ONCE, on the first start with an empty data folder.
+# Changing this file later does nothing to an existing database (see docs/database.md).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: incidentlens
+data:
+  # Least privilege: incident-manager gets its own login role that owns only the
+  # "incidents" database. It is not a superuser and cannot open the other databases.
+  # The password comes from the environment ($APP_DB_PASSWORD, from the Secret) and is
+  # passed to psql as a variable (:'app_password'), so it never appears in this file.
+  01-app-role.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres \
+         -v app_password="$APP_DB_PASSWORD" <<'SQL'
+    CREATE ROLE incident_manager LOGIN PASSWORD :'app_password';
+    CREATE DATABASE incidents OWNER incident_manager;
+    -- By default every role may connect to every database: allow only the owner.
+    REVOKE CONNECT ON DATABASE incidents FROM PUBLIC;
+    REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+    SQL
+    echo "Created role incident_manager and database incidents"

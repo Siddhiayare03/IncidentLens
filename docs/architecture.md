@@ -125,6 +125,25 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - Prometheus keeps 8 days on a 5 GiB persistent volume, enough for the 7-day window.
 - Known blind spot: the SLIs are measured by the services themselves, so a service that is completely down records nothing; `ServiceDown` / `NoAvailablePods` cover that.
 
+## Incident Manager and PostgreSQL (Phase 4)
+
+```
+ namespace incidentlens
+ ┌────────────────────────────────────────────────────────────────────────┐
+ │ incident-manager :8004 ── SQL :5432 ──► postgres-0 (StatefulSet, 1 GiB PVC) │
+ │  init container: migrations             ▲ NetworkPolicy: only incident-manager │
+ │  /ready = SELECT 1                       │                                  │
+ │ orders / payments / inventory ───────────✗                                │
+ └────────────────────────────────────────────────────────────────────────┘
+```
+
+- **incident-manager** is the system of record for incidents: an API to open, list, update and annotate them, with a status lifecycle (open → acknowledged → resolved → closed, reopen allowed) enforced in `app/incidents.py` and an append-only timeline. See [incident-manager.md](incident-manager.md).
+- It is the first service with a database: **PostgreSQL 19** as a StatefulSet with its own volume, deployed by Argo CD from `deploy/postgres/`. The app logs in with its own least-privilege role; passwords live only in a hand-made Secret. See [database.md](database.md).
+- **Schema changes** are Alembic migrations, run by an init container (`python -m app.migrate`) before each pod starts. A test fails if the migrations and the SQLAlchemy models drift apart.
+- **Readiness vs liveness:** `/ready` checks the database (no traffic while it's down), `/health` does not (restarting the app wouldn't fix the database).
+- Same metrics, logs and traces as the other services, plus one span per SQL query.
+- Next (4.3): Alertmanager opens and resolves incidents through a webhook, with deduplication and MTTD/MTTR.
+
 ## CI/CD and GitOps (Phase 3)
 
 ```
@@ -137,14 +156,14 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 ```
 
 - **CI** (`.github/workflows/ci.yaml`) checks every pull request and push. Images are only built from code that passed, and only pushed from `main` (`sha-<commit>`) and release tags (`1.2.3`); never `latest`. See [ci-cd.md](ci-cd.md).
-- **GitOps:** Argo CD (namespace `argocd`) deploys the three services and the `incidentlens-monitoring` chart from Git. An app-of-apps (`deploy/argocd/root-app.yaml`) creates one Application per file in `deploy/argocd/apps/`; an AppProject limits them to this repository, the `incidentlens`/`monitoring` namespaces and namespaced resources. Self-heal undoes manual drift; rollback = `git revert`. See [gitops.md](gitops.md).
+- **GitOps:** Argo CD (namespace `argocd`) deploys the services, PostgreSQL, the traffic generator and the `incidentlens-monitoring` chart from Git. An app-of-apps (`deploy/argocd/root-app.yaml`) creates one Application per file in `deploy/argocd/apps/`; an AppProject limits them to this repository, the `incidentlens`/`monitoring` namespaces and namespaced resources. Self-heal undoes manual drift; rollback = `git revert`. See [gitops.md](gitops.md).
 - The monitoring tools (Prometheus stack, Loki, Alloy, Tempo) and Argo CD itself remain Helm installs.
 - **Notifications:** Alertmanager posts IncidentLens alerts to a Discord channel through a webhook ([notifications.md](notifications.md)).
 - Every deployment is a Git commit with a timestamp: the "recent deployments" evidence used in Phases 4–5.
 
 ## Data design notes
 
-- **IDs** for orders and payments are random UUIDs, created by the service.
+- **IDs** for orders, payments and incidents are random UUIDs, created by the service.
 - **Money** (`Payments.amount`) uses `Decimal`, not `float`, so values like `0.10` stay exact. It appears as a string in JSON (`"499.99"`), at most 2 decimal places.
 - **Timestamps** are stored in UTC.
 - **Inventory** starts with three sample items. `PUT /inventory/{item_id}` creates an item or replaces it.

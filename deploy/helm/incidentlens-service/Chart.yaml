@@ -5,6 +5,6 @@ description: >-
   (a Deployment and a Service). Installed once per service with its own values file.
 type: application
 # version: the version of this chart's templates. Bump it when templates change.
-version: 0.4.0
+version: 0.5.0
 # appVersion: default application version (each service's values file sets its own image tag).
 appVersion: "0.5.0"

@@ -1,6 +1,6 @@
 # Deploying IncidentLens with Helm
 
-Helm packages the three services as one shared chart. This guide explains the chart and Helm's commands.
+Helm packages the services (orders, payments, inventory, incident-manager) as one shared chart. This guide explains the chart and Helm's commands.
 
 > **Since Milestone 3.3 the services are deployed by Argo CD, not by `helm upgrade`** ([gitops.md](gitops.md)). Argo CD renders this same chart with the same values files. Use the commands below to understand and test the chart (`helm template`, `helm lint`) or on a cluster without Argo CD. Running `helm upgrade` on the services while Argo CD manages them creates a competing Helm release, and Argo CD undoes its changes. Helm still installs the monitoring tools and Argo CD itself.
 
@@ -13,18 +13,28 @@ Helm packages the three services as one shared chart. This guide explains the ch
 | **Release** | One installed copy of a chart, with a name (e.g. `orders`) |
 | **Revision** | A numbered snapshot of a release. Every install, upgrade or rollback creates a new one, so you can always go back |
 
-## Why one chart for all three services
+## Why one chart for all services
 
-The three services need the same kind of Kubernetes objects (a Deployment and a Service) with the same probes, limits and security settings. Only the **name, image and port** differ. So there is one shared chart, installed three times:
+The services need the same kind of Kubernetes objects (a Deployment and a Service) with the same probes, limits and security settings. Only the **name, image and port** differ. So there is one shared chart, installed once per service:
 
 ```
 deploy/helm/incidentlens-service/   +  values/orders.yaml     →  release "orders"
                                     +  values/payments.yaml   →  release "payments"
                                     +  values/inventory.yaml  →  release "inventory"
+                                    +  values/incident-manager.yaml → release "incident-manager"
 ```
 
 - A change to the chart (e.g. a new memory limit) applies to every service, so it can't be forgotten in one of them.
 - Each service is still its **own release**, so you can upgrade or roll back Payments without touching Orders.
+
+### Optional features (off by default)
+
+Added for incident-manager in Milestone 4.2. Services that don't set them render exactly as before.
+
+| Value | What it does | Example (`values/incident-manager.yaml`) |
+|---|---|---|
+| `secretEnv` | Environment variables read from a Kubernetes Secret (`secretKeyRef`), so passwords never appear in Git or in the Deployment | `DATABASE_PASSWORD: {secretName: postgres-credentials, key: app-password}` |
+| `migrations.enabled` + `migrations.command` | An **init container**: runs `command` with the same image, environment and security settings **before** the app starts. The app starts only if it succeeds | `command: ["python", "-m", "app.migrate"]` |
 
 ## Files
 
@@ -32,12 +42,12 @@ deploy/helm/incidentlens-service/   +  values/orders.yaml     →  release "orde
 |---|---|
 | `deploy/helm/incidentlens-service/Chart.yaml` | Chart name, chart version and default app version |
 | `deploy/helm/incidentlens-service/values.yaml` | Defaults shared by every service: 1 replica, resources, probes, security, `LOG_LEVEL` |
-| `deploy/helm/incidentlens-service/templates/_helpers.tpl` | Reusable snippets: the resource name and standard labels |
+| `deploy/helm/incidentlens-service/templates/_helpers.tpl` | Reusable snippets: the resource name, standard labels and the container environment (`env` + `secretEnv`) |
 | `deploy/helm/incidentlens-service/templates/deployment.yaml` | Template for the Deployment |
 | `deploy/helm/incidentlens-service/templates/service.yaml` | Template for the Service |
 | `deploy/helm/incidentlens-service/templates/servicemonitor.yaml` | Tells Prometheus to scrape the service's `/metrics` every 30 s. Switch off with `metrics.enabled: false` |
 | `deploy/helm/incidentlens-service/templates/NOTES.txt` | Message printed after install (the port-forward command) |
-| `deploy/helm/values/<service>.yaml` | What is different for one service: image name, tag and port |
+| `deploy/helm/values/<service>.yaml` | What is different for one service: image name, tag and port (incident-manager also: database settings, `secretEnv`, `migrations`) |
 
 ## Install or update all services
 

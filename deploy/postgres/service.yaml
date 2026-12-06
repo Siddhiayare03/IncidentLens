@@ -1,0 +1,18 @@
+# Stable address for the database inside the cluster:
+#   postgres.incidentlens.svc:5432  (or just "postgres" from the same namespace)
+# ClusterIP: not reachable from outside the cluster. From your PC use port-forward (docs/database.md).
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: incidentlens
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres

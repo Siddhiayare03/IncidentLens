@@ -24,8 +24,8 @@ This guide covers how IncidentLens is deployed with **GitOps**: Git holds the de
 ```
  1. You merge a pull request into main
  2. CI: tests ✔ ─► build, scan, push images ghcr.io/.../incidentlens-<service>:sha-abc1234
- 3. CI "Deploy" job: commits  tag: "sha-abc1234"  into deploy/helm/values/{orders,payments,inventory}.yaml
-                    (as github-actions[bot]: "Deploy sha-abc1234 [orders, payments, inventory]")
+ 3. CI "Deploy" job: commits  tag: "sha-abc1234"  into deploy/helm/values/{orders,payments,inventory,incident-manager}.yaml
+                    (as github-actions[bot]: "Deploy sha-abc1234 [orders, payments, inventory, incident-manager]")
  4. Argo CD (checks GitHub every 2–3 minutes) sees the new commit
  5. Argo CD renders deploy/helm/incidentlens-service with each values file ─► Deployment image changed
  6. Kubernetes rolling update: new pod pulls sha-abc1234 from GHCR, becomes ready, old pod is removed
@@ -45,14 +45,15 @@ Measured on the first real run: see [the end of this page](#measured).
 | `deploy/argocd/argocd-values.yaml` | Our settings for installing Argo CD (small, no SSO, HTTP behind port-forward) |
 | `deploy/argocd/project.yaml` | AppProject `incidentlens`: only this repo; only namespaces `incidentlens`, `monitoring` (and `argocd` for the root app); no cluster-wide resources |
 | `deploy/argocd/root-app.yaml` | The app of apps (`incidentlens-root`), watching `deploy/argocd/apps/` |
-| `deploy/argocd/apps/{orders,payments,inventory}.yaml` | One Application per service: chart `deploy/helm/incidentlens-service` + `deploy/helm/values/<service>.yaml` |
+| `deploy/argocd/apps/{orders,payments,inventory,incident-manager}.yaml` | One Application per service: chart `deploy/helm/incidentlens-service` + `deploy/helm/values/<service>.yaml` |
+| `deploy/argocd/apps/postgres.yaml` | PostgreSQL from the plain manifests in `deploy/postgres/` ([database.md](database.md)). The StatefulSet has `Prune=false`, so Argo CD never deletes the database |
 | `deploy/argocd/apps/incidentlens-monitoring.yaml` | Dashboards, alert rules and SLO rules chart, into `monitoring` |
 | `deploy/argocd/apps/traffic.yaml` | Synthetic traffic generator (`deploy/traffic/`, plain YAML), into `incidentlens` ([slo.md](slo.md)) |
 | `deploy/argocd/pause-sync.yaml` | Patch used to [pause an app](#pause-an-app-drills-incidents) |
 | `deploy/argocd/sync-now.yaml` | Patch that makes an app sync once, now (used to resume) |
 | `.github/workflows/ci.yaml` (job `deploy`) | Writes the new image tag into Git after each merge |
 
-**What Argo CD manages:** the 3 services and `incidentlens-monitoring`. **What stays on Helm:** the monitoring tools themselves (kube-prometheus-stack, Loki, Alloy, Tempo) and Argo CD. Those are third-party, change rarely, and are installed once ([observability.md](observability.md), [logging.md](logging.md), [tracing.md](tracing.md)).
+**What Argo CD manages:** the 4 services, PostgreSQL, the traffic generator and `incidentlens-monitoring`. **What stays on Helm:** the monitoring tools themselves (kube-prometheus-stack, Loki, Alloy, Tempo) and Argo CD. Those are third-party, change rarely, and are installed once ([observability.md](observability.md), [logging.md](logging.md), [tracing.md](tracing.md)).
 
 ## Install (once per cluster)
 
@@ -74,15 +75,18 @@ kubectl --context kind-incidentlens apply -f deploy/argocd/project.yaml -f deplo
 kubectl --context kind-incidentlens -n argocd get applications
 ```
 
-That is the only manual step. The root app creates the other four Applications from Git, and they deploy everything. After about a minute:
+That is the only manual step besides the Secrets (Grafana, Discord, `postgres-credentials`: see [database.md](database.md#create-the-passwords-once-per-cluster)). The root app creates the other Applications from Git, and they deploy everything. After about a minute:
 
 ```
 NAME                      SYNC STATUS   HEALTH STATUS
+incident-manager          Synced        Healthy
 incidentlens-monitoring   Synced        Healthy
 incidentlens-root         Synced        Healthy
 inventory                 Synced        Healthy
 orders                    Synced        Healthy
 payments                  Synced        Healthy
+postgres                  Synced        Healthy
+traffic                   Synced        Healthy
 ```
 
 On a brand-new cluster, install the monitoring stack first ([observability.md](observability.md)): our charts create ServiceMonitor and PrometheusRule resources, which only exist once it's installed.
