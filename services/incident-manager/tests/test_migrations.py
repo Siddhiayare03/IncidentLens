@@ -23,7 +23,7 @@ def test_database_is_at_the_latest_migration(engine):
     with engine.connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
 
-    assert version == "0001"
+    assert version == "0002"
 
 
 def test_running_migrations_again_is_safe(engine):
@@ -66,3 +66,63 @@ def test_wait_for_database_retries_then_gives_up(unreachable_engine, caplog):
 
 def test_wait_for_database_returns_when_database_answers(engine):
     migrate.wait_for_database(engine, attempts=1)
+
+
+def test_0002_upgrades_a_database_that_already_has_incidents(postgres_settings):
+    """Migration 0002 runs on databases with real data: existing rows must survive it."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine
+
+    # A separate, empty database, so the shared test database isn't touched.
+    admin = create_engine(postgres_settings.database_url(), isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text("DROP DATABASE IF EXISTS migration_test"))
+        conn.execute(text("CREATE DATABASE migration_test"))
+    admin.dispose()
+    engine = create_engine(postgres_settings.model_copy(update={"database_name": "migration_test"})
+                           .database_url())
+
+    def migrate_to(target: str, direction=command.upgrade) -> None:
+        config = Config(str(migrate.ALEMBIC_INI))
+        config.attributes["configure_logger"] = False
+        with engine.begin() as conn:
+            config.attributes["connection"] = conn
+            direction(config, target)
+
+    try:
+        migrate_to("0001")
+        with engine.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO incidents (id, title, service, severity, status, started_at, created_at, updated_at)
+                VALUES ('11111111-1111-1111-1111-111111111111', 'old', 'orders', 'sev3', 'open', now(), now(), now())
+            """))
+            conn.execute(text("""
+                INSERT INTO incident_events (incident_id, at, kind, message, actor)
+                VALUES ('11111111-1111-1111-1111-111111111111', now(), 'created', 'opened', 'api')
+            """))
+
+        migrate_to("0002")
+        with engine.connect() as conn:
+            row = conn.execute(text("SELECT title, source, dedup_key, detected_at FROM incidents")).one()
+            events = conn.execute(text("SELECT count(*) FROM incident_events")).scalar_one()
+        assert tuple(row) == ("old", "manual", None, None)
+        assert events == 1
+
+        # The previous code version doesn't know `source`: its inserts must still work.
+        with engine.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO incidents (id, title, service, severity, status, started_at, created_at, updated_at)
+                VALUES ('22222222-2222-2222-2222-222222222222', 'from old code', 'orders', 'sev4', 'open', now(), now(), now())
+            """))
+            assert conn.execute(text(
+                "SELECT source FROM incidents WHERE title = 'from old code'")).scalar_one() == "manual"
+            conn.execute(text("DELETE FROM incidents WHERE title = 'from old code'"))
+
+        # And back: downgrade removes the new parts, keeps the old data.
+        migrate_to("0001", command.downgrade)
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT title FROM incidents")).scalar_one() == "old"
+            assert "incident_alerts" not in inspect(conn).get_table_names()
+    finally:
+        engine.dispose()

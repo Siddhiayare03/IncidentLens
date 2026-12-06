@@ -172,6 +172,29 @@ tests:
               description: "Pod orders-bad has been unable to get its container image for 2 minutes (wrong image name or tag, or image not loaded into kind)."
               runbook: "docs/alerts.md#incidentlensimagepullfailure"
 
+  # Init container (incident-manager's "migrations") can't pull: service comes from the pod name.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_init_container_status_waiting_reason{namespace="incidentlens", pod="incident-manager-767b94c466-72xqr", container="migrations", reason="ImagePullBackOff", service="monitoring-kube-state-metrics"}'
+        values: '1x5'
+      # Meanwhile the app container only waits for the init container: must not alert by itself.
+      - series: 'kube_pod_container_status_waiting_reason{namespace="incidentlens", pod="incident-manager-767b94c466-72xqr", container="incident-manager", reason="PodInitializing", service="monitoring-kube-state-metrics"}'
+        values: '1x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IncidentLensImagePullFailure
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: incidentlens
+              pod: incident-manager-767b94c466-72xqr
+              container: migrations
+              service: incident-manager
+            exp_annotations:
+              summary: "incident-manager: container image cannot be pulled"
+              description: "Pod incident-manager-767b94c466-72xqr has been unable to get its container image for 2 minutes (wrong image name or tag, or image not loaded into kind)."
+              runbook: "docs/alerts.md#incidentlensimagepullfailure"
+
   # ---------- IncidentLensContainerRestarting ----------
   - interval: 1m
     input_series:
@@ -276,3 +299,30 @@ tests:
               summary: "orders is CPU-throttled 60% of the time"
               description: "Container orders in pod orders-1 wanted more CPU than its limit in more than half of the time periods for 10 minutes. Requests get slower."
               runbook: "docs/alerts.md#incidentlenscputhrottling"
+
+  # ---------- IncidentLensIncidentWebhookFailing ----------
+  # Discord keeps working (no alert); then the webhook fails once a minute from minute 10.
+  - interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{namespace="monitoring", integration="discord", reason="serverError"}'
+        values: '0x30'
+      - series: 'alertmanager_notifications_failed_total{namespace="monitoring", integration="webhook", reason="serverError"}'
+        values: '0x10 1+1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: IncidentLensIncidentWebhookFailing
+        exp_alerts: []
+      - eval_time: 14m            # failing, but not yet for 5 minutes
+        alertname: IncidentLensIncidentWebhookFailing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: IncidentLensIncidentWebhookFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: monitoring
+              service: incident-manager
+            exp_annotations:
+              summary: "incident-manager: Alertmanager cannot deliver alerts to the incident webhook"
+              description: "10 webhook notifications failed in the last 10 minutes. Alerts still reach Discord, but no incidents are being recorded."
+              runbook: "docs/alerts.md#incidentlensincidentwebhookfailing"

@@ -14,11 +14,14 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app import incidents
 from app.db import check_database, get_session
 from app.logging_config import setup_logging
 from app.middleware import RequestMiddleware
+from app.metrics import INCIDENTS_ACTIVE
 from app.models import HealthResponse, ReadyResponse
 from app.routes import router
+from app.webhook import router as webhook_router
 from app.tracing import configure_tracing, instrument_app
 
 settings = get_settings()
@@ -34,6 +37,7 @@ app = FastAPI(
 )
 app.add_middleware(RequestMiddleware)
 app.include_router(router)
+app.include_router(webhook_router)
 instrument_app(app)
 
 
@@ -81,6 +85,17 @@ def ready(session: Session = Depends(get_session)) -> ReadyResponse:
 
 
 @app.get("/metrics", include_in_schema=False)
-def metrics() -> Response:
-    """Prometheus scrape endpoint, in Prometheus' plain-text format."""
+def metrics(session: Session = Depends(get_session)) -> Response:
+    """Prometheus scrape endpoint, in Prometheus' plain-text format.
+
+    incidents_active is read from the database at each scrape, so it is always right,
+    even after a restart. If the database is down, the other metrics are still returned.
+    """
+    try:
+        counts = incidents.active_counts(session)
+        for severity in ("sev1", "sev2", "sev3", "sev4"):
+            INCIDENTS_ACTIVE.labels(severity).set(counts.get(severity, 0))
+    except SQLAlchemyError as exc:
+        logger.warning("Could not count active incidents for /metrics: %s",
+                       getattr(exc, "orig", None) or exc)
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)

@@ -17,11 +17,16 @@ env:
   DATABASE_NAME: "incidents"
   DATABASE_USER: "incident_manager"
 
-# The app role's password, from the hand-made Secret (never in Git).
+# Secrets, from hand-made Secrets (never in Git):
+#   the database password (docs/database.md) and the Alertmanager webhook token
+#   (docs/incident-manager.md, "Alertmanager webhook").
 secretEnv:
   DATABASE_PASSWORD:
     secretName: postgres-credentials
     key: app-password
+  WEBHOOK_TOKEN:
+    secretName: incident-manager-webhook
+    key: token
 
 # Before the app starts: wait for PostgreSQL, then apply any new migrations.
 migrations:

@@ -1,7 +1,7 @@
 """Incident business rules: creating incidents, the status lifecycle and the timeline.
 
 The routes (app/routes.py) handle HTTP; this module holds the rules, so they can be
-tested and reused (the Alertmanager webhook in Milestone 4.3 will call the same functions).
+tested and reused. The Alertmanager webhook (app/alert_ingest.py) uses the same functions.
 
 Status lifecycle:
 
@@ -10,15 +10,20 @@ Status lifecycle:
       +--------------------------+  +--> open   (reopen: the problem came back)
 
 Every change also adds an event to the incident's timeline, so its history is never lost.
+
+Metrics are recorded only after the database commit succeeds (see commit()), so a change
+that is rolled back is never counted.
 """
 
 import uuid
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db_models import Incident, IncidentEvent
+from app.metrics import INCIDENT_STATUS_CHANGES, INCIDENT_TIME_TO_RESOLVE, INCIDENTS_CREATED
 from app.models import IncidentCreate, IncidentUpdate, NoteCreate
 
 # For each status: the statuses it may change to.
@@ -34,30 +39,110 @@ class InvalidTransition(Exception):
     """The requested status change is not allowed by the lifecycle."""
 
 
-def _now() -> datetime:
+class InvalidChange(Exception):
+    """The requested change is not valid for this incident (e.g. a start time after detection)."""
+
+
+def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _add_event(incident: Incident, kind: str, message: str, actor: str, at: datetime) -> None:
+# ---------- Transactions: metrics only after a successful commit ----------
+
+def after_commit(session: Session, action: Callable[[], None]) -> None:
+    """Run `action` (e.g. a metric increment) once the current transaction is committed."""
+    session.info.setdefault("after_commit", []).append(action)
+
+
+def commit(session: Session) -> None:
+    session.commit()
+    for action in session.info.pop("after_commit", []):
+        action()
+
+
+def rollback(session: Session) -> None:
+    session.rollback()
+    session.info.pop("after_commit", None)
+
+
+# ---------- Building blocks ----------
+
+def add_event(incident: Incident, kind: str, message: str, actor: str, at: datetime) -> None:
     incident.events.append(IncidentEvent(at=at, kind=kind, message=message, actor=actor))
 
 
-def create_incident(session: Session, data: IncidentCreate) -> Incident:
-    now = _now()
+def new_incident(session: Session, *, title: str, service: str, severity: str,
+                 summary: str | None, started_at: datetime, actor: str, source: str = "manual",
+                 dedup_key: str | None = None, detected_at: datetime | None = None,
+                 reason: str | None = None) -> Incident:
+    """Add a new open incident to the session (not committed yet)."""
+    at = now()
     incident = Incident(
-        id=uuid.uuid4(),
-        title=data.title,
-        service=data.service,
-        summary=data.summary,
-        severity=data.severity,
-        status="open",
-        started_at=data.started_at or now,
-        created_at=now,
-        updated_at=now,
+        id=uuid.uuid4(), title=title, service=service, summary=summary, severity=severity,
+        status="open", source=source, dedup_key=dedup_key, started_at=started_at,
+        detected_at=detected_at, created_at=at, updated_at=at,
     )
-    _add_event(incident, "created", f"Incident opened with severity {data.severity}", data.actor, now)
+    message = f"Incident opened with severity {severity}"
+    if reason:
+        message += f" ({reason})"
+    add_event(incident, "created", message, actor, at)
     session.add(incident)
-    session.commit()
+    after_commit(session, lambda: INCIDENTS_CREATED.labels(severity).inc())
+    return incident
+
+
+def change_status(session: Session, incident: Incident, new_status: str, actor: str,
+                  at: datetime, *, message: str | None = None,
+                  resolved_at: datetime | None = None) -> None:
+    """Move the incident to new_status if the lifecycle allows it (raises InvalidTransition)."""
+    old_status = incident.status
+    if new_status not in ALLOWED_TRANSITIONS[old_status]:
+        allowed = ", ".join(sorted(ALLOWED_TRANSITIONS[old_status])) or "none (closed is final)"
+        raise InvalidTransition(
+            f"Cannot change status from '{old_status}' to '{new_status}'. Allowed: {allowed}"
+        )
+
+    incident.status = new_status
+    if new_status == "acknowledged":
+        incident.acknowledged_at = at
+    elif new_status == "resolved":
+        # Alerts know when the problem really ended, which can be before this notification.
+        incident.resolved_at = resolved_at or at
+        seconds = max((incident.resolved_at - incident.started_at).total_seconds(), 0)
+        severity = incident.severity
+        after_commit(session, lambda: INCIDENT_TIME_TO_RESOLVE.labels(severity).observe(seconds))
+    elif new_status == "closed":
+        incident.closed_at = at
+    elif new_status == "open":  # reopened: it is no longer resolved
+        incident.resolved_at = None
+
+    if message is None:
+        message = f"Status changed from {old_status} to {new_status}"
+        if old_status == "resolved" and new_status == "open":
+            message = "Incident reopened (was resolved)"
+    add_event(incident, "status_changed", message, actor, at)
+    incident.updated_at = at
+    after_commit(session, lambda: INCIDENT_STATUS_CHANGES.labels(new_status).inc())
+
+
+def change_severity(incident: Incident, new_severity: str, actor: str, at: datetime,
+                    reason: str | None = None) -> None:
+    message = f"Severity changed from {incident.severity} to {new_severity}"
+    if reason:
+        message += f" ({reason})"
+    add_event(incident, "severity_changed", message, actor, at)
+    incident.severity = new_severity
+    incident.updated_at = at
+
+
+# ---------- API operations ----------
+
+def create_incident(session: Session, data: IncidentCreate) -> Incident:
+    incident = new_incident(
+        session, title=data.title, service=data.service, severity=data.severity,
+        summary=data.summary, started_at=data.started_at or now(), actor=data.actor,
+    )
+    commit(session)
     return incident
 
 
@@ -71,6 +156,7 @@ def list_incidents(
     status: str | None = None,
     service: str | None = None,
     severity: str | None = None,
+    source: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[Incident], int]:
@@ -82,6 +168,8 @@ def list_incidents(
         query = query.where(Incident.service == service)
     if severity is not None:
         query = query.where(Incident.severity == severity)
+    if source is not None:
+        query = query.where(Incident.source == source)
 
     total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
     page = session.scalars(
@@ -90,57 +178,98 @@ def list_incidents(
     return list(page), total
 
 
-def _change_status(incident: Incident, new_status: str, actor: str, now: datetime) -> None:
-    old_status = incident.status
-    if new_status not in ALLOWED_TRANSITIONS[old_status]:
-        allowed = ", ".join(sorted(ALLOWED_TRANSITIONS[old_status])) or "none (closed is final)"
-        raise InvalidTransition(
-            f"Cannot change status from '{old_status}' to '{new_status}'. Allowed: {allowed}"
-        )
-
-    incident.status = new_status
-    if new_status == "acknowledged":
-        incident.acknowledged_at = now
-    elif new_status == "resolved":
-        incident.resolved_at = now
-    elif new_status == "closed":
-        incident.closed_at = now
-    elif new_status == "open":  # reopened: it is no longer resolved
-        incident.resolved_at = None
-
-    message = f"Status changed from {old_status} to {new_status}"
-    if old_status == "resolved" and new_status == "open":
-        message = "Incident reopened (was resolved)"
-    _add_event(incident, "status_changed", message, actor, now)
-
-
 def update_incident(session: Session, incident: Incident, data: IncidentUpdate) -> Incident:
-    """Apply a status and/or severity change. Raises InvalidTransition (nothing is saved)."""
-    now = _now()
+    """Apply status, severity and/or start-time changes.
+
+    Raises InvalidTransition or InvalidChange; then nothing is saved.
+    """
+    at = now()
     changed = False
     try:
+        if data.started_at is not None and data.started_at != incident.started_at:
+            limit = incident.detected_at or incident.created_at
+            if data.started_at > limit:
+                raise InvalidChange(
+                    f"started_at cannot be later than when the incident was "
+                    f"{'detected' if incident.detected_at else 'recorded'} ({limit.isoformat()})"
+                )
+            add_event(incident, "start_time_changed",
+                      f"Start time corrected from {incident.started_at.isoformat()} "
+                      f"to {data.started_at.isoformat()}", data.actor, at)
+            incident.started_at = data.started_at
+            changed = True
         if data.status is not None:
-            _change_status(incident, data.status, data.actor, now)
+            change_status(session, incident, data.status, data.actor, at)
             changed = True
         if data.severity is not None and data.severity != incident.severity:
-            _add_event(incident, "severity_changed",
-                       f"Severity changed from {incident.severity} to {data.severity}",
-                       data.actor, now)
-            incident.severity = data.severity
+            change_severity(incident, data.severity, data.actor, at)
             changed = True
-    except InvalidTransition:
-        session.rollback()  # undo any half-applied change in this session
+    except (InvalidTransition, InvalidChange):
+        rollback(session)  # undo any half-applied change in this session
         raise
 
     if changed:
-        incident.updated_at = now
-        session.commit()
+        incident.updated_at = at
+        commit(session)
     return incident
 
 
 def add_note(session: Session, incident: Incident, data: NoteCreate) -> IncidentEvent:
-    now = _now()
-    _add_event(incident, "note", data.message, data.actor, now)
-    incident.updated_at = now
-    session.commit()
+    at = now()
+    add_event(incident, "note", data.message, data.actor, at)
+    incident.updated_at = at
+    commit(session)
     return incident.events[-1]
+
+
+# ---------- Reliability statistics ----------
+
+def _duration_stats(session: Session, since: datetime, start, end) -> dict:
+    """Mean and max of (end - start) in seconds, over incidents created since `since`."""
+    seconds = func.extract("epoch", end - start)
+    row = session.execute(
+        select(func.count(seconds), func.avg(seconds), func.max(seconds))
+        .where(Incident.created_at >= since, start.is_not(None), end.is_not(None))
+    ).one()
+    count, mean, worst = row
+    return {"count": count,
+            "mean_seconds": round(float(mean), 1) if mean is not None else None,
+            "max_seconds": round(float(worst), 1) if worst is not None else None}
+
+
+def incident_stats(session: Session, days: int) -> dict:
+    since = now() - timedelta(days=days)
+
+    def counts(column) -> dict[str, int]:
+        rows = session.execute(
+            select(column, func.count()).where(Incident.created_at >= since).group_by(column)
+        ).all()
+        return {value: n for value, n in rows}
+
+    by_status = counts(Incident.status)
+    return {
+        "days": days,
+        "since": since,
+        "total": sum(by_status.values()),
+        "by_status": by_status,
+        "by_severity": counts(Incident.severity),
+        "by_source": counts(Incident.source),
+        # MTTD: problem began -> monitoring noticed (alert-opened incidents only).
+        "mttd": _duration_stats(session, since, Incident.started_at, Incident.detected_at),
+        # MTTA: monitoring noticed (or incident recorded) -> a human acknowledged.
+        "mtta": _duration_stats(session, since,
+                                func.coalesce(Incident.detected_at, Incident.created_at),
+                                Incident.acknowledged_at),
+        # MTTR: problem began -> users no longer affected.
+        "mttr": _duration_stats(session, since, Incident.started_at, Incident.resolved_at),
+    }
+
+
+def active_counts(session: Session) -> dict[str, int]:
+    """Open or acknowledged incidents, by severity (for the incidents_active gauge)."""
+    rows = session.execute(
+        select(Incident.severity, func.count())
+        .where(Incident.status.in_(("open", "acknowledged")))
+        .group_by(Incident.severity)
+    ).all()
+    return {severity: n for severity, n in rows}

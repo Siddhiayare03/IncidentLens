@@ -124,6 +124,15 @@ jobs:
         run: >-
           docker run --rm -v "$PWD/am:/etc/alertmanager/config" --entrypoint amtool "$ALERTMANAGER_IMAGE"
           check-config /etc/alertmanager/config/alertmanager.yaml
+      # Routing: our alerts must reach Discord AND incident-manager; built-in ones neither.
+      # --verify.receivers makes amtool fail if the receivers differ from the expected list.
+      - name: Test routing
+        run: |
+          route() { docker run --rm -v "$PWD/am:/t" --entrypoint amtool "$ALERTMANAGER_IMAGE" \
+                      config routes test --config.file=/t/alertmanager.yaml "$@"; }
+          route --verify.receivers=incidentlens,incident-manager alertname=IncidentLensServiceDown service=payments
+          route --verify.receivers=null alertname=KubePodNotReady namespace=incidentlens
+          route --verify.receivers=null alertname=Watchdog
       - name: Render Discord messages (firing and resolved)
         run: |
           for f in firing resolved; do

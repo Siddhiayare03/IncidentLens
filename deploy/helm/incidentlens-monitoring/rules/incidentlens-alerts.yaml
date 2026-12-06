@@ -85,12 +85,25 @@ groups:
       - alert: IncidentLensImagePullFailure
         # The reason flips between ErrImagePull and ImagePullBackOff; max by (...) without
         # `reason` keeps ONE steady series, so the 2-minute `for` timer isn't reset by each flip.
+        # Two halves joined by `or`:
+        #   1. app containers: the service is the container name;
+        #   2. init containers (e.g. incident-manager's "migrations"): the image is pulled by the
+        #      init container first, and the app container only waits in PodInitializing. The
+        #      init container's name isn't the service, so it comes from the pod name instead:
+        #      incident-manager-767b94c466-72xqr -> incident-manager.
         expr: |
           label_replace(
             max by (namespace, pod, container) (
               kube_pod_container_status_waiting_reason{namespace="incidentlens", reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName"}
             ) == 1,
             "service", "$1", "container", "(.*)"
+          )
+          or
+          label_replace(
+            max by (namespace, pod, container) (
+              kube_pod_init_container_status_waiting_reason{namespace="incidentlens", reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName"}
+            ) == 1,
+            "service", "$1", "pod", "(.+)-[a-z0-9]+-[a-z0-9]+"
           )
         for: 2m
         labels:
@@ -168,3 +181,24 @@ groups:
           summary: "{{ $labels.service }} is CPU-throttled {{ $value | humanizePercentage }} of the time"
           description: "Container {{ $labels.container }} in pod {{ $labels.pod }} wanted more CPU than its limit in more than half of the time periods for 10 minutes. Requests get slower."
           runbook: "docs/alerts.md#incidentlenscputhrottling"
+
+  # ---------- Monitoring the incident pipeline itself ----------
+  - name: incidentlens.pipeline
+    rules:
+      - alert: IncidentLensIncidentWebhookFailing
+        # Alertmanager counts a notification as failed after its own retries are used up.
+        # Only incident-manager uses the "webhook" integration. This alert still reaches
+        # Discord (a different integration), which is the point: the incident record is
+        # missing, so a human must know.
+        expr: |
+          sum by (namespace) (
+            increase(alertmanager_notifications_failed_total{integration="webhook"}[10m])
+          ) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: incident-manager
+        annotations:
+          summary: "incident-manager: Alertmanager cannot deliver alerts to the incident webhook"
+          description: "{{ $value | printf \"%.0f\" }} webhook notifications failed in the last 10 minutes. Alerts still reach Discord, but no incidents are being recorded."
+          runbook: "docs/alerts.md#incidentlensincidentwebhookfailing"

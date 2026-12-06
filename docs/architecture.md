@@ -142,7 +142,8 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - **Schema changes** are Alembic migrations, run by an init container (`python -m app.migrate`) before each pod starts. A test fails if the migrations and the SQLAlchemy models drift apart.
 - **Readiness vs liveness:** `/ready` checks the database (no traffic while it's down), `/health` does not (restarting the app wouldn't fix the database).
 - Same metrics, logs and traces as the other services, plus one span per SQL query.
-- Next (4.3): Alertmanager opens and resolves incidents through a webhook, with deduplication and MTTD/MTTR.
+- **Alerts become incidents (4.3):** Alertmanager sends every IncidentLens alert to Discord *and* to `POST /webhooks/alertmanager` (bearer token from a Secret). incident-manager correlates alerts by service into one incident (a partial unique index guarantees one active incident per service, even under concurrent webhooks), reopens incidents that flap within 30 minutes, auto-resolves when all alerts clear, and classifies severity with a fixed rule (alert category × service tier). Each incident keeps its alerts (labels, annotations, times) as the evidence the Phase 5 investigation starts from.
+- **Reliability numbers:** `started_at`, `detected_at`, `acknowledged_at`, `resolved_at` give MTTD, MTTA and MTTR (`GET /incidents/stats`, `incident_time_to_resolve_seconds`). A meta-alert (`IncidentLensIncidentWebhookFailing`) reports in Discord when incidents stop being recorded.
 
 ## CI/CD and GitOps (Phase 3)
 
