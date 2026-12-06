@@ -158,7 +158,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }}: availability error budget burning {{ printf \"%.0f\" $value }}x too fast"
           description: "Over the last 1h (and still in the last 5m), {{ $labels.service }} failed requests (5xx) {{ printf \"%.1f\" $value }} times faster than the SLO allows. Sustained, that uses about 9 % of the 7-day error budget per 1h."
-          runbook: "docs/slo.md#incidentlensavailabilitybudgetfastburn"
+          runbook: "docs/runbooks/incidentlens-availability-budget-burn.md"
       - alert: IncidentLensAvailabilityBudgetSlowBurn
         expr: |
           service:slo_availability_burn_rate:6h > 6
@@ -173,7 +173,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }}: availability error budget burning {{ printf \"%.0f\" $value }}x too fast"
           description: "Over the last 6h (and still in the last 30m), {{ $labels.service }} failed requests (5xx) {{ printf \"%.1f\" $value }} times faster than the SLO allows. Sustained, that uses about 21 % of the 7-day error budget per 6h."
-          runbook: "docs/slo.md#incidentlensavailabilitybudgetslowburn"
+          runbook: "docs/runbooks/incidentlens-availability-budget-burn.md"
       - alert: IncidentLensLatencyBudgetFastBurn
         expr: |
           service:slo_latency_burn_rate:1h > 14.4
@@ -188,7 +188,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }}: latency error budget burning {{ printf \"%.0f\" $value }}x too fast"
           description: "Over the last 1h (and still in the last 5m), {{ $labels.service }} answered requests slower than 0.5 s {{ printf \"%.1f\" $value }} times faster than the SLO allows. Sustained, that uses about 9 % of the 7-day error budget per 1h."
-          runbook: "docs/slo.md#incidentlenslatencybudgetfastburn"
+          runbook: "docs/runbooks/incidentlens-latency-budget-burn.md"
       - alert: IncidentLensLatencyBudgetSlowBurn
         expr: |
           service:slo_latency_burn_rate:6h > 6
@@ -203,4 +203,4 @@ groups:
         annotations:
           summary: "{{ $labels.service }}: latency error budget burning {{ printf \"%.0f\" $value }}x too fast"
           description: "Over the last 6h (and still in the last 30m), {{ $labels.service }} answered requests slower than 0.5 s {{ printf \"%.1f\" $value }} times faster than the SLO allows. Sustained, that uses about 21 % of the 7-day error budget per 6h."
-          runbook: "docs/slo.md#incidentlenslatencybudgetslowburn"
+          runbook: "docs/runbooks/incidentlens-latency-budget-burn.md"

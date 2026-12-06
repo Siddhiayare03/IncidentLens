@@ -196,7 +196,7 @@ Always resume when you're done: a paused app silently stops receiving deployment
 | Problem | Cause | Fix |
 |---|---|---|
 | App **OutOfSync** for a long time | Automated sync paused, or a sync error | `describe application <app>` → *Conditions* / *Operation State*; resume it if paused |
-| App **Degraded** | Deployed, but a pod isn't healthy (e.g. `ImagePullBackOff`, `CrashLoopBackOff`) | Treat it like any failing pod: `kubectl describe pod` ([alerts.md runbooks](alerts.md#runbooks)). Fix in Git, or revert the deploy commit |
+| App **Degraded** | Deployed, but a pod isn't healthy (e.g. `ImagePullBackOff`, `CrashLoopBackOff`) | Treat it like any failing pod: `kubectl describe pod` ([runbooks](runbooks/README.md)). Fix in Git, or revert the deploy commit |
 | `ComparisonError` / `Unable to generate manifests` | The chart or values don't render | Run `helm template` locally with the same values; CI's Helm job should catch it before merge |
 | New commit not deployed after 5 minutes | Argo CD hasn't checked yet, or the Deploy job didn't run | `gh run list --branch main` (did *Deploy* succeed?); press **Refresh**; check `.status.sync.revision` |
 | Deploy job: `Could not push the deploy commit` | Several merges at once kept changing `main` | Re-run the job: `gh run rerun <id> --failed` |

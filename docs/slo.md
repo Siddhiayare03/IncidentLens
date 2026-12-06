@@ -149,7 +149,7 @@ What we agreed to do, by budget remaining (either SLO, any service):
 | > 50 % | Normal work. Deploy freely; chaos experiments allowed |
 | 25–50 % | Look at what used it (incidents, deploys). No chaos experiments on that service |
 | 0–25 % | Only fixes and reliability work for that service. Every deploy needs a rollback plan |
-| < 0 (SLO missed) | Feature freeze for that service until the budget is positive again; write a postmortem |
+| < 0 (SLO missed) | Feature freeze for that service until the budget is positive again; write a [postmortem](postmortems/README.md) |
 
 This is how SLOs change decisions: the budget, not opinions, says when to slow down.
 
@@ -177,26 +177,10 @@ Expected: `SUCCESS`. The five tests cover a healthy service, errors within budge
 
 ## Runbooks
 
-General first steps: open the SLO dashboard (which service, which SLO, since when?), then the Service Overview dashboard and the symptom alerts for the same service ([alerts.md, Runbooks](alerts.md#runbooks)).
+- Availability burn (fast and slow): [runbooks/incidentlens-availability-budget-burn.md](runbooks/incidentlens-availability-budget-burn.md)
+- Latency burn (fast and slow): [runbooks/incidentlens-latency-budget-burn.md](runbooks/incidentlens-latency-budget-burn.md)
 
-### IncidentLensAvailabilityBudgetFastBurn
-- **Means:** the service is failing requests (5xx) fast enough to use about 9 % of its weekly budget per hour.
-- **Likely causes:** a bad deploy, a broken dependency (database in later phases), resource exhaustion.
-- **Check:** Service Overview → error rate by route; logs with `status >= 500` ([logging.md](logging.md)); recent deploys (`git log -5 -- deploy/helm/values`, Argo CD history). If a deploy matches the start, **roll back first** ([gitops.md](gitops.md#roll-back)), investigate after.
-
-### IncidentLensAvailabilityBudgetSlowBurn
-- **Means:** a lower but steady failure rate (6× the sustainable pace) for hours.
-- **Likely causes:** one failing route or one bad pod among several, intermittent errors.
-- **Check:** same as above, focusing on *which* route or pod fails; not an emergency, but fix it today.
-
-### IncidentLensLatencyBudgetFastBurn
-- **Means:** many requests take longer than 0.5 s, fast enough to use about 9 % of the weekly latency budget per hour.
-- **Likely causes:** CPU starvation (`IncidentLensCPUThrottling`), memory pressure, a slow dependency, too much traffic.
-- **Check:** Service Overview → P95/P99 latency and CPU throttling; traces of slow requests in Tempo ([tracing.md](tracing.md)) show where the time goes.
-
-### IncidentLensLatencyBudgetSlowBurn
-- **Means:** a steady share of slow requests for hours.
-- **Check:** as above; compare P95 over the last days. Often a gradual cause (growing data, a resource limit that is slightly too small).
+The fast and slow alerts share a runbook: the steps are the same, only the urgency differs.
 
 ## Troubleshooting
 

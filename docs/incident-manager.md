@@ -12,7 +12,7 @@ open, list, update and annotate them. Since Milestone 4.3, **Alertmanager opens 
 incidents automatically** through a webhook ([below](#alertmanager-webhook)), with deduplication,
 severity classification and MTTD / MTTA / MTTR.
 
-**Coming later:** runbooks and postmortems built on these records (Milestone 4.4).
+Since Milestone 4.4 it also writes a **postmortem draft** from an incident's record ([below](#postmortem-drafts)); the steps for handling each alert are in the [runbooks](runbooks/README.md).
 
 ## Concepts in plain English
 
@@ -65,6 +65,7 @@ Base address: `http://localhost:8004` (locally, or through port-forward). Intera
 | `PATCH /incidents/{id}` | Change `status`, `severity` and/or `started_at` (correct when the problem really began) | 200 | 404, 409 not allowed, 422 |
 | `POST /webhooks/alertmanager` | For Alertmanager only: alert notifications ([below](#alertmanager-webhook)). Needs `Authorization: Bearer <token>` | 200 + what was done per alert | 401, 422, 503 |
 | `POST /incidents/{id}/notes` | Add a note to the timeline (allowed even when closed) | 201 + the event | 404, 422 |
+| `GET /incidents/{id}/postmortem` | A postmortem draft in Markdown, pre-filled from the incident ([below](#postmortem-drafts)). Read-only | 200 `text/markdown` | 404, 422 |
 | `GET /health` | Liveness: the process is up (does **not** check the database) | 200 | |
 | `GET /ready` | Readiness: runs `SELECT 1` on the database | 200 | 503 database unreachable |
 | `GET /metrics` | Prometheus metrics | 200 | |
@@ -241,6 +242,34 @@ incident is auto-resolved. (amtool may print a warning about a "new parser": har
 Invoke-RestMethod "http://localhost:8004/incidents/stats?days=7" | ConvertTo-Json -Depth 3
 ```
 
+## Postmortem drafts
+
+`GET /incidents/{id}/postmortem` returns a Markdown document with the sections of
+[postmortems/TEMPLATE.md](postmortems/TEMPLATE.md). It fills in everything the database knows:
+
+| Filled in automatically | Left as `_TODO_` for a human |
+|---|---|
+| Service, severity, status, source | Summary, user impact, error budget used |
+| Time to detect / acknowledge / recover for **this** incident | How it was detected, could it be sooner |
+| The timeline: "problem began" plus every recorded event, with who did it | Root cause, with evidence |
+| The alerts: category, severity, fired/ended, a link to each runbook | Contributing factors, what went well/poorly |
+| | Action items, lessons learned |
+
+```powershell
+Invoke-WebRequest "http://localhost:8004/incidents/<id>/postmortem" -OutFile docs\postmortems\2026-12-06-short-name.md
+```
+
+How to complete and review it: [postmortems/README.md](postmortems/README.md).
+
+Design decisions:
+- **Read-only and deterministic, no AI.** The same incident always gives the same draft (apart from the "generated on" time). In Phase 5 the AI's RCA report can fill the root-cause section, but the draft works without it.
+- **Drafts are not stored.** The finished postmortem lives in Git as Markdown, reviewed through a pull request like code, which is where engineers read and search them.
+- **The timeline keeps the recorded order** (event ids). Re-sorting by time could swap two events written in the same request microseconds apart. Only the "problem began" row (`started_at`) is slotted in by time.
+- **User text is escaped.** Titles, notes and actors come from people; a `|` or a line break would break a Markdown table, so they're neutralised.
+- **Runbook links only for repository paths** (`docs/runbooks/x.md`), joined to `RUNBOOK_BASE_URL` (default: this repository on GitHub). Anything else in an alert's `runbook` annotation is shown as plain text, never as a link.
+- **Warns when not resolved.** A draft of an open incident has no recovery time and an incomplete timeline; it says so at the top.
+- **The template and the draft can't drift apart.** A test compares their `##` headings.
+
 ## Data model
 
 ```
@@ -287,6 +316,7 @@ services/incident-manager/
 │   ├── alert_ingest.py  Alerts → incidents: dedup, correlation, reopen, auto-resolve (4.3)
 │   ├── classification.py  Severity rule: category × service tier (4.3)
 │   ├── webhook.py       POST /webhooks/alertmanager + bearer token check (4.3)
+│   ├── postmortem.py    Incident → Markdown postmortem draft (4.4)
 │   ├── routes.py        HTTP endpoints → incidents.py
 │   ├── migrate.py       `python -m app.migrate`: wait for the DB, then apply migrations
 │   └── metrics.py, middleware.py, logging_config.py, tracing.py   (same as the other services)
@@ -363,7 +393,7 @@ The tests use a **real PostgreSQL**: [testcontainers](https://testcontainers.com
 throwaway `postgres:19.0-trixie` container for the run and removes it afterwards, on your PC and
 in GitHub Actions. **Docker Desktop must be running.**
 - The first run downloads the image.
-- After that, the 147 tests take about 25 s.
+- After that, the 166 tests take about 30 s.
 
 They cover:
 - every endpoint, filter and paging
@@ -376,6 +406,7 @@ They cover:
 - the webhook: auth, payload validation, deduplication, correlation, severity raising, auto-resolve, reopen, idempotency, 8 simultaneous notifications
 - severity classification, including that every alert rule in the repository is classified
 - MTTD / MTTA / MTTR statistics and `started_at` corrections
+- postmortem drafts: every section filled or TODO, durations, timeline order, escaping of user text, safe runbook links, and the same headings as `docs/postmortems/TEMPLATE.md`
 
 Why not SQLite? It differs from Postgres in types, time zones and constraints, so tests could pass
 on SQLite and fail in production.
@@ -412,7 +443,7 @@ real traffic (they need more than 0.05 requests per second).
 | API answers 503 `Database unavailable` | Postgres is down or restarting. The service reconnects by itself when it's back. |
 | Local: `ValidationError ... database_password` at start | Set `DATABASE_PASSWORD` in `.env` (copy `.env.example`). |
 | Tests fail with `Error while fetching server API version` / Docker errors | Docker Desktop isn't running. Start it, then rerun pytest. |
-| No incident appears for an alert | Is the alert an `IncidentLens…` one? Check incident-manager's log for `Alert ... ->` lines, and Alertmanager's: `kubectl -n monitoring logs alertmanager-monitoring-kube-prometheus-alertmanager-0 -c alertmanager \| Select-String webhook`. The **IncidentLensIncidentWebhookFailing** alert fires in Discord if deliveries keep failing ([alerts.md](alerts.md#incidentlensincidentwebhookfailing)). |
+| No incident appears for an alert | Is the alert an `IncidentLens…` one? Check incident-manager's log for `Alert ... ->` lines, and Alertmanager's: `kubectl -n monitoring logs alertmanager-monitoring-kube-prometheus-alertmanager-0 -c alertmanager \| Select-String webhook`. The **IncidentLensIncidentWebhookFailing** alert fires in Discord if deliveries keep failing ([runbook](runbooks/incidentlens-incident-webhook-failing.md)). |
 | `Rejected webhook call: missing or wrong token` | The two `incident-manager-webhook` Secrets differ. Recreate both with `New-WebhookToken` and restart both sides ([above](#create-the-webhook-token-once-per-cluster)). |
 | Pod `CreateContainerConfigError` after 4.3 | The Secret `incident-manager-webhook` is missing in `incidentlens`. |
 | Alertmanager pod stuck in `ContainerCreating` | The Secret `incident-manager-webhook` is missing in `monitoring`. |

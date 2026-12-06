@@ -2,7 +2,7 @@
 #
 # - Loaded into Prometheus by templates/prometheusrule.yaml (as a PrometheusRule).
 # - Unit-tested with promtool: tests/incidentlens-alerts.test.yaml (see docs/alerts.md).
-# - Each alert's meaning and first checks are in docs/alerts.md (its "runbook").
+# - Each alert links to its runbook in docs/runbooks/ (what to check and do); docs/alerts.md explains the rules.
 #
 # Every alert keeps the labels `namespace` and `service`, so Alertmanager (and later the
 # incident webhook) knows which service is affected. Kubernetes metrics from
@@ -27,7 +27,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} is down"
           description: "Prometheus has not been able to scrape any pod of {{ $labels.service }} for 2 minutes."
-          runbook: "docs/alerts.md#incidentlensservicedown"
+          runbook: "docs/runbooks/incidentlens-service-down.md"
 
       - alert: IncidentLensNoAvailablePods
         # Also fires if someone scales a service to 0, on purpose or by mistake:
@@ -43,7 +43,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} has no available pods"
           description: "Deployment {{ $labels.deployment }} has had 0 available (ready) pods for 2 minutes. The service cannot answer any request."
-          runbook: "docs/alerts.md#incidentlensnoavailablepods"
+          runbook: "docs/runbooks/incidentlens-no-available-pods.md"
 
       - alert: IncidentLensHighErrorRate
         # 5xx share of all requests over 5 minutes, only when there is real traffic
@@ -62,7 +62,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} is failing {{ $value | humanizePercentage }} of requests"
           description: "More than 5% of requests to {{ $labels.service }} returned HTTP 5xx for 5 minutes (now {{ $value | humanizePercentage }})."
-          runbook: "docs/alerts.md#incidentlenshigherrorrate"
+          runbook: "docs/runbooks/incidentlens-high-error-rate.md"
 
       - alert: IncidentLensHighLatency
         expr: |
@@ -77,7 +77,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} is slow (P95 {{ $value | humanizeDuration }})"
           description: "The slowest 5% of requests to {{ $labels.service }} took longer than 500 ms for 5 minutes (P95 now {{ $value | humanizeDuration }})."
-          runbook: "docs/alerts.md#incidentlenshighlatency"
+          runbook: "docs/runbooks/incidentlens-high-latency.md"
 
   # ---------- Causes inside Kubernetes ----------
   - name: incidentlens.kubernetes
@@ -111,7 +111,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }}: container image cannot be pulled"
           description: "Pod {{ $labels.pod }} has been unable to get its container image for 2 minutes (wrong image name or tag, or image not loaded into kind)."
-          runbook: "docs/alerts.md#incidentlensimagepullfailure"
+          runbook: "docs/runbooks/incidentlens-image-pull-failure.md"
 
       - alert: IncidentLensContainerRestarting
         expr: |
@@ -126,7 +126,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} keeps restarting"
           description: "Container {{ $labels.container }} in pod {{ $labels.pod }} restarted {{ $value | printf \"%.0f\" }} times in the last 15 minutes."
-          runbook: "docs/alerts.md#incidentlenscontainerrestarting"
+          runbook: "docs/runbooks/incidentlens-container-restarting.md"
 
       - alert: IncidentLensOOMKilled
         # The last exit was "out of memory" AND the container restarted in the last 10 minutes.
@@ -146,7 +146,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} was killed for using too much memory"
           description: "Container {{ $labels.container }} in pod {{ $labels.pod }} went over its memory limit and was OOMKilled."
-          runbook: "docs/alerts.md#incidentlensoomkilled"
+          runbook: "docs/runbooks/incidentlens-oom-killed.md"
 
       - alert: IncidentLensMemoryNearLimit
         expr: |
@@ -163,7 +163,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} memory at {{ $value | humanizePercentage }} of its limit"
           description: "Container {{ $labels.container }} in pod {{ $labels.pod }} has used more than 90% of its memory limit for 5 minutes. At 100% it is OOMKilled."
-          runbook: "docs/alerts.md#incidentlensmemorynearlimit"
+          runbook: "docs/runbooks/incidentlens-memory-near-limit.md"
 
       - alert: IncidentLensCPUThrottling
         expr: |
@@ -180,7 +180,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} is CPU-throttled {{ $value | humanizePercentage }} of the time"
           description: "Container {{ $labels.container }} in pod {{ $labels.pod }} wanted more CPU than its limit in more than half of the time periods for 10 minutes. Requests get slower."
-          runbook: "docs/alerts.md#incidentlenscputhrottling"
+          runbook: "docs/runbooks/incidentlens-cpu-throttling.md"
 
   # ---------- Monitoring the incident pipeline itself ----------
   - name: incidentlens.pipeline
@@ -201,4 +201,4 @@ groups:
         annotations:
           summary: "incident-manager: Alertmanager cannot deliver alerts to the incident webhook"
           description: "{{ $value | printf \"%.0f\" }} webhook notifications failed in the last 10 minutes. Alerts still reach Discord, but no incidents are being recorded."
-          runbook: "docs/alerts.md#incidentlensincidentwebhookfailing"
+          runbook: "docs/runbooks/incidentlens-incident-webhook-failing.md"

@@ -37,7 +37,7 @@ tests:
             exp_annotations:
               summary: "orders is down"
               description: "Prometheus has not been able to scrape any pod of orders for 2 minutes."
-              runbook: "docs/alerts.md#incidentlensservicedown"
+              runbook: "docs/runbooks/incidentlens-service-down.md"
 
   # ---------- IncidentLensServiceDown: one bad pod while another still answers ----------
   # Seen in Milestone 3.4: a rollout to an image that can't be pulled. The new pod is
@@ -75,7 +75,7 @@ tests:
             exp_annotations:
               summary: "payments has no available pods"
               description: "Deployment payments has had 0 available (ready) pods for 2 minutes. The service cannot answer any request."
-              runbook: "docs/alerts.md#incidentlensnoavailablepods"
+              runbook: "docs/runbooks/incidentlens-no-available-pods.md"
 
   # ---------- IncidentLensHighErrorRate: 10% errors with real traffic ----------
   - interval: 1m
@@ -98,7 +98,7 @@ tests:
             exp_annotations:
               summary: "orders is failing 10% of requests"
               description: "More than 5% of requests to orders returned HTTP 5xx for 5 minutes (now 10%)."
-              runbook: "docs/alerts.md#incidentlenshigherrorrate"
+              runbook: "docs/runbooks/incidentlens-high-error-rate.md"
 
   # ---------- IncidentLensHighErrorRate: too little traffic to alert ----------
   - interval: 1m
@@ -144,7 +144,7 @@ tests:
             exp_annotations:
               summary: "orders is slow (P95 975ms)"
               description: "The slowest 5% of requests to orders took longer than 500 ms for 5 minutes (P95 now 975ms)."
-              runbook: "docs/alerts.md#incidentlenshighlatency"
+              runbook: "docs/runbooks/incidentlens-high-latency.md"
 
   # ---------- IncidentLensImagePullFailure ----------
   - interval: 1m
@@ -170,7 +170,7 @@ tests:
             exp_annotations:
               summary: "orders: container image cannot be pulled"
               description: "Pod orders-bad has been unable to get its container image for 2 minutes (wrong image name or tag, or image not loaded into kind)."
-              runbook: "docs/alerts.md#incidentlensimagepullfailure"
+              runbook: "docs/runbooks/incidentlens-image-pull-failure.md"
 
   # Init container (incident-manager's "migrations") can't pull: service comes from the pod name.
   - interval: 1m
@@ -193,7 +193,7 @@ tests:
             exp_annotations:
               summary: "incident-manager: container image cannot be pulled"
               description: "Pod incident-manager-767b94c466-72xqr has been unable to get its container image for 2 minutes (wrong image name or tag, or image not loaded into kind)."
-              runbook: "docs/alerts.md#incidentlensimagepullfailure"
+              runbook: "docs/runbooks/incidentlens-image-pull-failure.md"
 
   # ---------- IncidentLensContainerRestarting ----------
   - interval: 1m
@@ -216,7 +216,7 @@ tests:
             exp_annotations:
               summary: "payments keeps restarting"
               description: "Container payments in pod payments-1 restarted 3 times in the last 15 minutes."
-              runbook: "docs/alerts.md#incidentlenscontainerrestarting"
+              runbook: "docs/runbooks/incidentlens-container-restarting.md"
 
   # ---------- IncidentLensOOMKilled ----------
   - interval: 1m
@@ -241,7 +241,7 @@ tests:
             exp_annotations:
               summary: "orders was killed for using too much memory"
               description: "Container orders in pod orders-1 went over its memory limit and was OOMKilled."
-              runbook: "docs/alerts.md#incidentlensoomkilled"
+              runbook: "docs/runbooks/incidentlens-oom-killed.md"
       - eval_time: 25m                # no restart in the last 10 minutes: resolved
         alertname: IncidentLensOOMKilled
         exp_alerts: []
@@ -273,7 +273,7 @@ tests:
             exp_annotations:
               summary: "orders memory at 95% of its limit"
               description: "Container orders in pod orders-1 has used more than 90% of its memory limit for 5 minutes. At 100% it is OOMKilled."
-              runbook: "docs/alerts.md#incidentlensmemorynearlimit"
+              runbook: "docs/runbooks/incidentlens-memory-near-limit.md"
 
   # ---------- IncidentLensCPUThrottling ----------
   - interval: 1m
@@ -298,7 +298,7 @@ tests:
             exp_annotations:
               summary: "orders is CPU-throttled 60% of the time"
               description: "Container orders in pod orders-1 wanted more CPU than its limit in more than half of the time periods for 10 minutes. Requests get slower."
-              runbook: "docs/alerts.md#incidentlenscputhrottling"
+              runbook: "docs/runbooks/incidentlens-cpu-throttling.md"
 
   # ---------- IncidentLensIncidentWebhookFailing ----------
   # Discord keeps working (no alert); then the webhook fails once a minute from minute 10.
@@ -325,4 +325,4 @@ tests:
             exp_annotations:
               summary: "incident-manager: Alertmanager cannot deliver alerts to the incident webhook"
               description: "10 webhook notifications failed in the last 10 minutes. Alerts still reach Discord, but no incidents are being recorded."
-              runbook: "docs/alerts.md#incidentlensincidentwebhookfailing"
+              runbook: "docs/runbooks/incidentlens-incident-webhook-failing.md"

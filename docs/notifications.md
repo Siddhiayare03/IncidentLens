@@ -47,10 +47,10 @@ Since Milestone 4.3 the same alerts also go to **incident-manager**, which recor
 orders: container image cannot be pulled
 Severity: critical · Pod: orders-5d9c7b6f4-x2k8p
 Started: 2026-12-05 14:24:45 IST
-Runbook: https://github.com/Siddhiayare03/IncidentLens/blob/main/docs/alerts.md#incidentlensimagepullfailure
+Runbook: https://github.com/Siddhiayare03/IncidentLens/blob/main/docs/runbooks/incidentlens-image-pull-failure.md
 ```
 
-The runbook link opens the matching section of [alerts.md](alerts.md#runbooks): what the alert means and what to check first. When several pods of one service hit the same alert, they share one message and the title shows the count, e.g. `(2)`.
+The runbook link opens the alert's runbook in [docs/runbooks/](runbooks/README.md): what it means and what to do, step by step. When several pods of one service hit the same alert, they share one message and the title shows the count, e.g. `(2)`.
 
 ### Timing
 
@@ -234,4 +234,4 @@ On 2026-12-05, local kind cluster:
 | Real incident: bad image tag on `orders` → 🔴 in Discord | **3 min 28 s** (pending after 62 s, firing after 180 s with `for: 2m`, sent 28 s later) |
 | Fix (resume Argo CD) → pod repaired / ✅ in Discord | 3 s / ~5 min |
 | Failed sends | 0 |
-| Found by the drill | `IncidentLensServiceDown` fired falsely for a pod that never started, while the old pod was serving. Fixed: it now fires only when **no** pod of the service answers ([alerts.md](alerts.md#incidentlensservicedown)) |
+| Found by the drill | `IncidentLensServiceDown` fired falsely for a pod that never started, while the old pod was serving. Fixed: it now fires only when **no** pod of the service answers ([runbook](runbooks/incidentlens-service-down.md)) |

@@ -93,7 +93,7 @@ tests:
             exp_annotations:
               summary: "payments: availability error budget burning 40x too fast"
               description: "Over the last 1h (and still in the last 5m), payments failed requests (5xx) 40.0 times faster than the SLO allows. Sustained, that uses about 9 % of the 7-day error budget per 1h."
-              runbook: "docs/slo.md#incidentlensavailabilitybudgetfastburn"
+              runbook: "docs/runbooks/incidentlens-availability-budget-burn.md"
       - eval_time: 12m
         alertname: IncidentLensAvailabilityBudgetSlowBurn
         exp_alerts: []
@@ -108,7 +108,7 @@ tests:
             exp_annotations:
               summary: "payments: availability error budget burning 40x too fast"
               description: "Over the last 6h (and still in the last 30m), payments failed requests (5xx) 40.0 times faster than the SLO allows. Sustained, that uses about 21 % of the 7-day error budget per 6h."
-              runbook: "docs/slo.md#incidentlensavailabilitybudgetslowburn"
+              runbook: "docs/runbooks/incidentlens-availability-budget-burn.md"
 
   # ---------- 4. Slow service: 20 % of requests take longer than 0.5 s -> latency burn rate 20 ----------
   - interval: 1m
@@ -131,7 +131,7 @@ tests:
             exp_annotations:
               summary: "orders: latency error budget burning 20x too fast"
               description: "Over the last 1h (and still in the last 5m), orders answered requests slower than 0.5 s 20.0 times faster than the SLO allows. Sustained, that uses about 9 % of the 7-day error budget per 1h."
-              runbook: "docs/slo.md#incidentlenslatencybudgetfastburn"
+              runbook: "docs/runbooks/incidentlens-latency-budget-burn.md"
       - eval_time: 12m
         alertname: IncidentLensAvailabilityBudgetFastBurn   # nothing failed
         exp_alerts: []
