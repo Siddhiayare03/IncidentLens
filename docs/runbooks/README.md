@@ -73,13 +73,15 @@ What each alert measures, and how the rules are tested: [alerts.md](../alerts.md
 ```powershell
 $svc = "orders"   # set once; the commands below use it
 kubectl --context kind-incidentlens -n incidentlens get pods -l app.kubernetes.io/name=$svc           # status, restarts
-kubectl --context kind-incidentlens -n incidentlens describe pod -l app.kubernetes.io/name=$svc       # "Events" at the bottom
+kubectl --context kind-incidentlens -n incidentlens describe pod -l app.kubernetes.io/name=$svc       # state, Last State, probes, image
+kubectl --context kind-incidentlens -n incidentlens get events --sort-by=.lastTimestamp | Select-String $svc   # WHY: pull errors, probe failures, OOM
 kubectl --context kind-incidentlens -n incidentlens logs deploy/$svc --tail 50                         # recent log lines
 kubectl --context kind-incidentlens -n incidentlens logs <pod> --previous                              # the crashed container's last run
-kubectl --context kind-incidentlens -n incidentlens get events --sort-by=.lastTimestamp | Select-Object -Last 15
 kubectl --context kind-incidentlens -n argocd get applications                                         # what's deployed, synced?
 git log --oneline -5 -- deploy/helm/values                                                             # recent deploys
 ```
+
+`describe pod -l` (selecting pods by label) does **not** print the Events section; that is why the events have their own command. (Found in the [4.4 drill](../postmortems/2026-12-06-orders-bad-image.md).)
 
 Grafana → **Explore**: logs `{namespace="incidentlens", app="<service>"}` (Loki), traces `{ resource.service.name = "<service>" }` (Tempo).
 

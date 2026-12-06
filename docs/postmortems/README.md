@@ -57,4 +57,4 @@ Invoke-RestMethod -Method Patch "http://localhost:8004/incidents/$id" -ContentTy
 
 | Date | Incident | Severity |
 |---|---|---|
-| | _(the first one comes from the Milestone 4.4 drill)_ | |
+| 2026-12-06 | [orders: container image cannot be pulled (drill)](2026-12-06-orders-bad-image.md) | sev4 |
