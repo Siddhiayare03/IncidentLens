@@ -12,6 +12,8 @@ Kubernetes can't download the container image, so the new pod never starts.
 
 Usually **no user impact yet**: during a rolling update, the old pod keeps serving until the new one is ready. But the deployment is stuck, and if the old pod dies there is nothing to replace it (then `NoAvailablePods` fires). On a fresh start with no old pod, it is a full outage.
 
+**Why the incident is sev4 although the alert says `critical`:** the alert's label means "look at this now: a deploy is stuck". incident-manager rates the *incident* by user impact; image pull failures are a **risk** (nothing is broken for users yet), and risk on a tier-1 service is sev4 ([severity table](../incident-manager.md#severity-classification)). If users are affected, `NoAvailablePods` or `ServiceDown` fires too and raises the incident to sev1.
+
 ## Triage
 
 ```powershell
@@ -24,12 +26,13 @@ Expected: one pod `Running` (the old one) and one in `ErrImagePull` or `ImagePul
 Which image, and why?
 
 ```powershell
-kubectl --context kind-incidentlens -n incidentlens describe pod -l app.kubernetes.io/name=$svc | Select-String "Image:|Failed|not found|unauthorized"
+kubectl --context kind-incidentlens -n incidentlens describe pod -l app.kubernetes.io/name=$svc | Select-String "Image:"
+kubectl --context kind-incidentlens -n incidentlens get events --sort-by=.lastTimestamp | Select-String $svc | Select-String "Failed|not found|NotFound|unauthorized|BackOff"
 ```
 
-| Message in Events | Meaning |
+| Message in the events | Meaning |
 |---|---|
-| `not found`, `manifest unknown` | The tag doesn't exist in the registry |
+| `not found`, `NotFound`, `manifest unknown` | The tag doesn't exist in the registry |
 | `unauthorized`, `denied` | The image is private (a new GHCR package is private until made public) |
 | `InvalidImageName` | A typo that makes the name invalid |
 | `i/o timeout`, `no such host` | Network problem reaching ghcr.io |

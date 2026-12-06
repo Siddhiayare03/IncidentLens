@@ -29,8 +29,14 @@ kubectl --context kind-incidentlens -n incidentlens describe pod -l app.kubernet
 |---|---|---|
 | `OOMKilled` (137) | Used more memory than its limit | [incidentlens-oom-killed.md](incidentlens-oom-killed.md) |
 | `Error` (1) | The program stopped with an error | Its log, below |
-| `Error` (137) without OOM, and Events say `Liveness probe failed` | Kubernetes killed it because `/health` didn't answer | Below |
+| `Error` (137) without OOM, and the events say `Liveness probe failed` | Kubernetes killed it because `/health` didn't answer | Below |
 | `Completed` (0) | The program exited normally (it shouldn't) | Its log, below |
+
+The events (probe failures, back-off) are not in `describe pod -l`; list them with:
+
+```powershell
+kubectl --context kind-incidentlens -n incidentlens get events --sort-by=.lastTimestamp | Select-String $svc
+```
 
 **What did it say before it stopped?** The log of the *previous* (crashed) run:
 

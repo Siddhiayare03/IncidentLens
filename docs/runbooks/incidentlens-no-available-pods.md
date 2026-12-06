@@ -28,13 +28,13 @@ kubectl --context kind-incidentlens -n incidentlens get pods -l app.kubernetes.i
 | Pods `Running` but `0/1` | Readiness probe failing: the app runs but says it isn't ready |
 | `CrashLoopBackOff` | [incidentlens-container-restarting.md](incidentlens-container-restarting.md) |
 | `ErrImagePull`, `Init:ImagePullBackOff` | [incidentlens-image-pull-failure.md](incidentlens-image-pull-failure.md) |
-| `Pending` | No room on the node: `describe pod` → Events say `Insufficient cpu/memory` |
+| `Pending` | No room on the node: the events (below) say `Insufficient cpu/memory` |
 | `Init:0/1`, `Init:Error` (incident-manager) | Its migration can't reach the database: [incident-manager.md, Troubleshooting](../incident-manager.md#troubleshooting) |
 
 Why is the probe failing?
 
 ```powershell
-kubectl --context kind-incidentlens -n incidentlens describe pod -l app.kubernetes.io/name=$svc    # look for "Readiness probe failed"
+kubectl --context kind-incidentlens -n incidentlens get events --sort-by=.lastTimestamp | Select-String $svc    # look for "Readiness probe failed"
 kubectl --context kind-incidentlens -n incidentlens logs deploy/$svc --tail 50
 ```
 
