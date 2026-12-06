@@ -72,14 +72,17 @@ def add_event(incident: Incident, kind: str, message: str, actor: str, at: datet
 
 
 def new_incident(session: Session, *, title: str, service: str, severity: str,
-                 summary: str | None, started_at: datetime, actor: str, source: str = "manual",
+                 summary: str | None, started_at: datetime | None, actor: str, source: str = "manual",
                  dedup_key: str | None = None, detected_at: datetime | None = None,
                  reason: str | None = None) -> Incident:
-    """Add a new open incident to the session (not committed yet)."""
+    """Add a new open incident to the session (not committed yet).
+
+    started_at None means "now": the same instant as created_at (one clock reading).
+    """
     at = now()
     incident = Incident(
         id=uuid.uuid4(), title=title, service=service, summary=summary, severity=severity,
-        status="open", source=source, dedup_key=dedup_key, started_at=started_at,
+        status="open", source=source, dedup_key=dedup_key, started_at=started_at or at,
         detected_at=detected_at, created_at=at, updated_at=at,
     )
     message = f"Incident opened with severity {severity}"
@@ -140,7 +143,7 @@ def change_severity(incident: Incident, new_severity: str, actor: str, at: datet
 def create_incident(session: Session, data: IncidentCreate) -> Incident:
     incident = new_incident(
         session, title=data.title, service=data.service, severity=data.severity,
-        summary=data.summary, started_at=data.started_at or now(), actor=data.actor,
+        summary=data.summary, started_at=data.started_at, actor=data.actor,
     )
     commit(session)
     return incident
