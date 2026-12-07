@@ -144,6 +144,7 @@ Measured:
 | Payments scaled to 0 (2026-12-04) | IncidentLensNoAvailablePods | ~3 min | ~50 s |
 | Bad image tag on orders (2026-12-05, with Discord) | IncidentLensImagePullFailure | 3 min 28 s **to the Discord message** | pod repaired 3 s after resuming; ✅ in Discord ~5 min later |
 | Bad image tag on orders (2026-12-06, runbook drill) | IncidentLensImagePullFailure | 2 min 41 s to fire, **3 min 11 s to the incident** | pod repaired 4 s after resuming; incident auto-resolved. [Postmortem](postmortems/2026-12-06-orders-bad-image.md) |
+| Postgres scaled to 0 (2026-12-07) | IncidentLensPostgresDown (via `absent()`) | 1 min 41 s; the incident only after recovery (incident-manager needs the same database) | ready 10 s after resuming; alert resolved ~30 s later. [Details](database.md#measured-2026-12-07-orders-on-postgres-and-a-database-down-drill) |
 
 Time to fire = up to ~1 minute until the new state shows up in the metrics (30 s scrape + 30 s rule evaluation) **plus** the 2-minute `for:`.
 

@@ -16,7 +16,8 @@ If the pod runs but the exporter itself stops answering, `IncidentLensServiceDow
 ## Impact
 
 - **orders:** every request answers **503** "Database unavailable" (`HighErrorRate` and the availability budget alerts follow within minutes). The pod stays in the Service on purpose (its `/ready` doesn't check the database), so the failures are counted by the SLO.
-- **incident-manager:** not ready (its `/ready` checks the database). New alerts can't become incidents: `IncidentLensIncidentWebhookFailing` follows.
+- **incident-manager:** not ready (its `/ready` checks the database), and `IncidentLensNoAvailablePods` fires for it. **This outage can't be recorded while it lasts:** Alertmanager's webhook gets "connection refused" and keeps retrying. Discord still gets every alert, so use it as your record. When the database is back, the retries create the incidents. Their `started_at`/`detected_at` is when the alert fired (Alertmanager's `startsAt`), not when they arrived, so the timeline stays right; set `started_at` by hand to when the database really stopped (the alert fires about 1–2 minutes later).
+- `IncidentLensIncidentWebhookFailing` arrives **late**, about 9 minutes after the outage starts (Alertmanager first gives up after a few minutes of retries, then the rule waits 5 minutes), often after recovery. Short outages are over before it fires.
 - **No data is lost:** it is on the volume `data-postgres-0`.
 
 ## Triage
@@ -76,7 +77,8 @@ kubectl --context kind-incidentlens -n incidentlens get pod postgres-0          
 kubectl --context kind-incidentlens -n incidentlens get pods -l app.kubernetes.io/name=incident-manager   # 1/1 again
 ```
 
-- orders answers 200 again (the connection pool reconnects by itself: `pool_pre_ping`).
+- orders answers 200 again, without a restart (the connection pool reconnects by itself: `pool_pre_ping`).
+- The outage's incidents appear in incident-manager within about a minute of incident-manager being ready again (Alertmanager's retries).
 - The alert clears within about a minute.
 
 ## Escalate
