@@ -1,14 +1,17 @@
 # Runbook: IncidentLensPostgresDown
 
-**Severity:** critical · **Fires when:** the postgres exporter has not been able to query PostgreSQL for 1 minute (`pg_up == 0`) · Rule: `incidentlens.database` in `deploy/helm/incidentlens-monitoring/rules/incidentlens-alerts.yaml`
+**Severity:** critical · **Fires when:** for 1 minute, PostgreSQL doesn't answer the exporter (`pg_up == 0`), or the whole pod is gone (`pg_up` missing) · Rule: `incidentlens.database` in `deploy/helm/incidentlens-monitoring/rules/incidentlens-alerts.yaml`
 
 First: acknowledge the incident ([README, step 2](README.md#how-to-respond-to-any-incident)). If incident-manager itself can't reach the database, it can't record or acknowledge anything: keep notes elsewhere and add them afterwards.
 
 ## Meaning
 
-PostgreSQL, the database behind **orders** and **incident-manager**, isn't answering. The exporter sidecar in the same pod still runs, which is how we know.
+PostgreSQL, the database behind **orders** and **incident-manager**, isn't answering. Two cases:
 
-If the exporter can't be scraped at all (the whole pod is gone), `IncidentLensServiceDown` fires for service `postgres` instead. Same runbook.
+- **The pod runs, the database doesn't answer:** the exporter sidecar reports `pg_up 0`.
+- **The whole pod is gone** (scaled to 0, evicted, stuck `Pending`): the exporter is gone with it, so `pg_up` disappears instead of becoming 0. The alert covers this too (`absent()`).
+
+If the pod runs but the exporter itself stops answering, `IncidentLensServiceDown` fires for service `postgres`: check `kubectl ... logs postgres-0 -c exporter`.
 
 ## Impact
 
