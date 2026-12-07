@@ -172,7 +172,7 @@ series carry `service="postgres"`.
 | `pg_stat_database_xact_commit` / `_xact_rollback` | Transactions committed / rolled back (counters) |
 | `pg_database_size_bytes{datname}` | Size of each database |
 
-- **Alerts:** `IncidentLensPostgresDown` (`pg_up == 0` for 1 minute, critical) and `IncidentLensPostgresConnectionsHigh` (over 80% of `max_connections` for 5 minutes, warning): see [alerts.md](alerts.md) and their runbooks.
+- **Alerts:** `IncidentLensPostgresDown` (`pg_up == 0`, or `pg_up` missing because the pod is gone, for 1 minute; critical) and `IncidentLensPostgresConnectionsHigh` (over 80% of `max_connections` for 5 minutes, warning): see [alerts.md](alerts.md) and their runbooks.
 - **Dashboard:** Service Overview → **PostgreSQL** row: connections per database as a share of the limit, and transactions per second.
 - **Why a sidecar, with no password:** it shares the pod with Postgres, so it reaches the database through the local socket, where the official image trusts local users. Over the network every login needs a password, and `postgres_exporter` has none, so it can't be used from outside the pod. It may only read statistics (`pg_monitor`), never data.
 - **No readiness probe on the sidecar, on purpose:** a pod is ready only when all its containers are, so a stuck exporter would take the database out of its Service.

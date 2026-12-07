@@ -205,20 +205,30 @@ groups:
 
   # ---------- The database (Milestone 4.5) ----------
   # Metrics come from the postgres-exporter sidecar (deploy/postgres/statefulset.yaml); its
-  # series carry service="postgres". If the exporter itself can't be scraped,
-  # IncidentLensServiceDown fires for service "postgres" instead.
+  # series carry service="postgres". If the pod runs but the exporter can't be scraped,
+  # IncidentLensServiceDown fires for service "postgres" (up == 0). If the whole pod is
+  # gone, both series disappear: IncidentLensPostgresDown covers that with absent().
   - name: incidentlens.database
     rules:
       - alert: IncidentLensPostgresDown
-        # pg_up = 0: the exporter runs but PostgreSQL doesn't answer its queries.
+        # Two ways the database can be down:
+        #   1. pg_up = 0: the exporter runs but PostgreSQL doesn't answer its queries;
+        #   2. pg_up is MISSING: the whole pod is gone (scaled to 0, evicted...), and the
+        #      exporter sidecar with it. Then there is nothing to scrape, so neither pg_up nor
+        #      up becomes 0: the series just disappear, and `== 0` alone never fires.
+        #      absent() returns 1 when no such series exists, with the labels of its matchers.
+        # Found while preparing the Milestone 4.5 drill.
         # orders and incident-manager then fail every request that needs the database.
-        expr: max by (namespace, service) (pg_up{namespace="incidentlens"}) == 0
+        expr: |
+          max by (namespace, service) (pg_up{namespace="incidentlens"}) == 0
+          or
+          absent(pg_up{namespace="incidentlens", service="postgres"})
         for: 1m
         labels:
           severity: critical
         annotations:
           summary: "PostgreSQL is down"
-          description: "The postgres exporter has not been able to query PostgreSQL for 1 minute. orders and incident-manager cannot read or write data."
+          description: "PostgreSQL has not answered for 1 minute (or its pod, with the exporter, is gone). orders and incident-manager cannot read or write data."
           runbook: "docs/runbooks/incidentlens-postgres-down.md"
 
       - alert: IncidentLensPostgresConnectionsHigh

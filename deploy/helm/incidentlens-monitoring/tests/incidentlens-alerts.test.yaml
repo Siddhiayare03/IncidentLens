@@ -348,7 +348,7 @@ tests:
               service: postgres
             exp_annotations:
               summary: "PostgreSQL is down"
-              description: "The postgres exporter has not been able to query PostgreSQL for 1 minute. orders and incident-manager cannot read or write data."
+              description: "PostgreSQL has not answered for 1 minute (or its pod, with the exporter, is gone). orders and incident-manager cannot read or write data."
               runbook: "docs/runbooks/incidentlens-postgres-down.md"
       - eval_time: 13m            # back up: resolved
         alertname: IncidentLensPostgresDown
@@ -384,3 +384,27 @@ tests:
               summary: "PostgreSQL connections at 85% of the limit"
               description: "More than 80% of PostgreSQL's max_connections have been in use for 5 minutes (now 85%). At 100% new connections are refused and requests fail."
               runbook: "docs/runbooks/incidentlens-postgres-connections-high.md"
+
+  # The whole postgres pod is gone (StatefulSet at 0, node problem): the exporter goes with
+  # it, so pg_up doesn't become 0, it DISAPPEARS. The alert must still fire.
+  # 'stale' = the staleness marker Prometheus writes when a scrape target goes away: the
+  # series ends at once (with '_' it would linger for the 5-minute lookback).
+  - interval: 1m
+    input_series:
+      - series: 'pg_up{namespace="incidentlens", service="postgres", pod="postgres-0", container="exporter"}'
+        values: '1x5 stale'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: IncidentLensPostgresDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: IncidentLensPostgresDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: incidentlens
+              service: postgres
+            exp_annotations:
+              summary: "PostgreSQL is down"
+              description: "PostgreSQL has not answered for 1 minute (or its pod, with the exporter, is gone). orders and incident-manager cannot read or write data."
+              runbook: "docs/runbooks/incidentlens-postgres-down.md"

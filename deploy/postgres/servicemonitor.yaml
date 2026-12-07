@@ -1,7 +1,8 @@
 # Tells Prometheus to scrape the postgres-exporter sidecar (statefulset.yaml) every 30 s.
 # Its series get the labels namespace="incidentlens" and service="postgres", so the
-# generic IncidentLensServiceDown alert also covers the exporter, and the database alerts
-# (IncidentLensPostgresDown, IncidentLensPostgresConnectionsHigh) find the right service.
+# database alerts (IncidentLensPostgresDown, IncidentLensPostgresConnectionsHigh) find the
+# right service, and IncidentLensServiceDown fires if the exporter stops answering while the
+# pod runs. (If the whole pod is gone, nothing is scraped: PostgresDown's absent() covers it.)
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
