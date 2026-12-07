@@ -13,6 +13,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
+# The application, plus the database migrations (run by `python -m app.migrate`).
+COPY alembic.ini ./
+COPY migrations ./migrations
 COPY app ./app
 
 # Run as a normal user, not root.

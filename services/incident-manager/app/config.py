@@ -42,8 +42,9 @@ class Settings(BaseSettings):
     # Service importance for severity classification (app/classification.py): 1 = most
     # important. Services not listed are tier 2. As an env variable, JSON:
     #   SERVICE_TIERS='{"orders": 1, "payments": 1}'
+    # postgres is tier 1 because orders (tier 1) can't work without it (Milestone 4.5).
     service_tiers: dict[str, int] = {"orders": 1, "payments": 1, "inventory": 2,
-                                     "incident-manager": 2}
+                                     "incident-manager": 2, "postgres": 1}
     # If a service's alert fires again within this many minutes after its incident was
     # resolved, the same incident is reopened instead of opening a new one (flapping).
     reopen_window_minutes: int = Field(default=30, ge=0, le=1440)

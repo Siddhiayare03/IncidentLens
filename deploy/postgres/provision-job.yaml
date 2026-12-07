@@ -1,0 +1,107 @@
+# Creates (or updates) the database roles and databases that were added AFTER PostgreSQL's
+# first start (Milestone 4.5). Guide: docs/database.md, "Provisioning Job".
+#
+# Why a Job: init-configmap.yaml runs only once, on the very first start with an empty data
+# folder, so it can't add anything to an existing database. This Job runs after every
+# Argo CD sync of the postgres app (a "PostSync hook") and is idempotent: it creates what
+# is missing and changes nothing else, so running it again is always safe.
+#
+# What it sets up:
+#   - role "orders" + database "orders" (owned by orders; nobody else may connect), with
+#     the password from the Secret orders-db-credentials (made by hand, never in Git);
+#   - role "postgres_exporter" for the metrics sidecar: pg_monitor (read statistics) only,
+#     no password, so it can log in only over the local socket inside the postgres pod.
+#
+# REQUIRED before it runs: the Secret orders-db-credentials (docs/database.md).
+# Run it again by hand: sync the postgres app (deploy/argocd/sync-now.yaml).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: postgres-provision
+  labels:
+    app.kubernetes.io/name: postgres-provision
+    app.kubernetes.io/part-of: incidentlens
+  annotations:
+    # Run after the sync, once the StatefulSet is healthy.
+    argocd.argoproj.io/hook: PostSync
+    # Delete the previous run's Job just before creating a new one (its log stays
+    # readable until then: kubectl logs job/postgres-provision).
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300   # give up after 5 minutes instead of retrying forever
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres-provision   # allowed in by networkpolicy.yaml
+        app.kubernetes.io/part-of: incidentlens
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: provision
+          image: postgres:19.0-trixie   # for psql; same image as the database
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: PGHOST
+              value: postgres.incidentlens.svc
+            - name: PGUSER
+              value: postgres
+            - name: PGDATABASE
+              value: postgres
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: postgres-password
+            - name: ORDERS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db-credentials
+                  key: password
+          command: ["bash", "-c"]
+          # The password reaches SQL as a psql variable (:'orders_password'), which psql
+          # quotes safely; it never appears in this file or in the log.
+          args:
+            - |
+              set -euo pipefail
+              until pg_isready -q; do echo "waiting for postgres..."; sleep 2; done
+              psql -v ON_ERROR_STOP=1 -v orders_password="$ORDERS_DB_PASSWORD" <<'SQL'
+              SELECT 'CREATE ROLE orders LOGIN'
+                WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'orders') \gexec
+              ALTER ROLE orders WITH LOGIN PASSWORD :'orders_password';
+              SELECT 'CREATE DATABASE orders OWNER orders'
+                WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'orders') \gexec
+              REVOKE CONNECT ON DATABASE orders FROM PUBLIC;
+
+              SELECT 'CREATE ROLE postgres_exporter LOGIN'
+                WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'postgres_exporter') \gexec
+              ALTER ROLE postgres_exporter WITH LOGIN PASSWORD NULL;
+              GRANT pg_monitor TO postgres_exporter;
+              GRANT CONNECT ON DATABASE postgres TO postgres_exporter;
+              SQL
+              echo "Provisioned: role and database orders, role postgres_exporter"
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

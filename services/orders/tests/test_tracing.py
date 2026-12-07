@@ -88,6 +88,17 @@ def test_log_lines_outside_a_request_have_no_trace_id(span_exporter):
 
 # ---------- configure_tracing ----------
 
+def test_sql_queries_appear_as_spans_inside_the_request(client, span_exporter):
+    client.post("/orders", json={"customer_id": "c", "item_id": "i", "quantity": 1})
+
+    [request] = server_spans(span_exporter)
+    sql_spans = [s for s in span_exporter.get_finished_spans() if s.kind == SpanKind.CLIENT
+                 and s.attributes.get("db.system") == "postgresql"]
+    assert sql_spans, "expected one span per SQL statement"
+    assert all(s.context.trace_id == request.context.trace_id for s in sql_spans)
+    assert any(s.attributes.get("db.statement", "").startswith("INSERT INTO orders") for s in sql_spans)
+
+
 def test_configure_tracing_does_nothing_when_disabled(monkeypatch):
     calls = []
     monkeypatch.setattr(tracing.trace, "set_tracer_provider", calls.append)

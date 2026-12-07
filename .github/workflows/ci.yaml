@@ -54,7 +54,7 @@ jobs:
           cache-dependency-path: services/${{ matrix.service }}/requirements*.txt
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
-      # incident-manager's tests start a throwaway PostgreSQL container (testcontainers):
+      # orders' and incident-manager's tests start a throwaway PostgreSQL container (testcontainers):
       # GitHub's Ubuntu runners have Docker, so this works here exactly as on your PC.
       - name: Run tests
         run: pytest -v

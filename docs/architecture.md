@@ -129,12 +129,14 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 
 ```
  namespace incidentlens
- ┌────────────────────────────────────────────────────────────────────────┐
- │ incident-manager :8004 ── SQL :5432 ──► postgres-0 (StatefulSet, 1 GiB PVC) │
- │  init container: migrations             ▲ NetworkPolicy: only incident-manager │
- │  /ready = SELECT 1                       │                                  │
- │ orders / payments / inventory ───────────✗                                │
- └────────────────────────────────────────────────────────────────────────┘
+ ┌──────────────────────────────────────────────────────────────────────────────┐
+ │ incident-manager :8004 ─┐ SQL :5432   postgres-0 (StatefulSet, 1 GiB PVC)      │
+ │  /ready = SELECT 1      ├───────────►  db incidents (owner incident_manager)   │
+ │ orders :8001 ───────────┘             db orders    (owner orders)            │
+ │  /ready: no DB check                  exporter sidecar :9187 ──► Prometheus   │
+ │  (both: migrations init container)    ▲ NetworkPolicy: only these clients     │
+ │ payments / inventory / traffic ───────✗                                       │
+ └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **incident-manager** is the system of record for incidents: an API to open, list, update and annotate them, with a status lifecycle (open → acknowledged → resolved → closed, reopen allowed) enforced in `app/incidents.py` and an append-only timeline. See [incident-manager.md](incident-manager.md).
@@ -144,6 +146,7 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - Same metrics, logs and traces as the other services, plus one span per SQL query.
 - **Alerts become incidents (4.3):** Alertmanager sends every IncidentLens alert to Discord *and* to `POST /webhooks/alertmanager` (bearer token from a Secret). incident-manager correlates alerts by service into one incident (a partial unique index guarantees one active incident per service, even under concurrent webhooks), reopens incidents that flap within 30 minutes, auto-resolves when all alerts clear, and classifies severity with a fixed rule (alert category × service tier). Each incident keeps its alerts (labels, annotations, times) as the evidence the Phase 5 investigation starts from.
 - **Reliability numbers:** `started_at`, `detected_at`, `acknowledged_at`, `resolved_at` give MTTD, MTTA and MTTR (`GET /incidents/stats`, `incident_time_to_resolve_seconds`). A meta-alert (`IncidentLensIncidentWebhookFailing`) reports in Discord when incidents stop being recorded.
+- **Orders on PostgreSQL (4.5):** orders stores orders in its own database and role (created by an Argo CD PostSync Job, because the first-start script can't change an existing database), with paged `GET /orders` and 503 on database errors. Its `/ready` deliberately does *not* check the database, so a database outage shows up as 503s that the availability SLO counts, instead of "connection refused" that it can't see. A postgres-exporter sidecar publishes database metrics; `IncidentLensPostgresDown` and `IncidentLensPostgresConnectionsHigh` alert on them. See [database.md](database.md).
 - **Runbooks and postmortems (4.4):** every alert's `runbook` annotation links to a step-by-step procedure in [docs/runbooks/](runbooks/README.md) (shown in Discord). After an incident, `GET /incidents/{id}/postmortem` turns its record (times, timeline, alerts) into a Markdown draft with the sections of [docs/postmortems/TEMPLATE.md](postmortems/TEMPLATE.md); a human completes the root cause and action items and commits it to `docs/postmortems/`. Incident lifecycle: alert → incident → runbook → recovery → postmortem.
 
 ## CI/CD and GitOps (Phase 3)

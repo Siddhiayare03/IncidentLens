@@ -1,10 +1,12 @@
-# A firewall rule for the database pod: only incident-manager pods may connect to port 5432.
-# Every other pod (orders, payments, inventory, the traffic generator...) is refused.
-# Milestone 4.5 adds orders here when it moves to PostgreSQL.
+# A firewall rule for the database pod. Allowed in:
+#   - port 5432 (SQL) from incident-manager, orders (Milestone 4.5) and the provisioning Job;
+#   - port 9187 (exporter metrics) from Prometheus only.
+# Every other pod (payments, inventory, the traffic generator...) is refused.
 #
 # How it works: once a NetworkPolicy selects a pod for Ingress, all incoming traffic to that
 # pod is blocked except what a policy allows. kind's network plugin (kindnet) enforces it.
-# Probes are not affected: pg_isready runs inside the container itself.
+# Probes are not affected: pg_isready runs inside the container itself, and the exporter
+# sidecar uses the local socket, not the network.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -18,10 +20,28 @@ spec:
       app.kubernetes.io/name: postgres
   policyTypes: ["Ingress"]
   ingress:
+    # SQL clients (pods in this namespace with one of these names).
     - from:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: incident-manager
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orders
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres-provision
       ports:
         - protocol: TCP
           port: 5432
+    # Prometheus, in the monitoring namespace (both selectors in ONE entry = AND).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9187

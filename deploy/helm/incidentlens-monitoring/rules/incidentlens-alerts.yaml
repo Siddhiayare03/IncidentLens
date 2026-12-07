@@ -202,3 +202,37 @@ groups:
           summary: "incident-manager: Alertmanager cannot deliver alerts to the incident webhook"
           description: "{{ $value | printf \"%.0f\" }} webhook notifications failed in the last 10 minutes. Alerts still reach Discord, but no incidents are being recorded."
           runbook: "docs/runbooks/incidentlens-incident-webhook-failing.md"
+
+  # ---------- The database (Milestone 4.5) ----------
+  # Metrics come from the postgres-exporter sidecar (deploy/postgres/statefulset.yaml); its
+  # series carry service="postgres". If the exporter itself can't be scraped,
+  # IncidentLensServiceDown fires for service "postgres" instead.
+  - name: incidentlens.database
+    rules:
+      - alert: IncidentLensPostgresDown
+        # pg_up = 0: the exporter runs but PostgreSQL doesn't answer its queries.
+        # orders and incident-manager then fail every request that needs the database.
+        expr: max by (namespace, service) (pg_up{namespace="incidentlens"}) == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL is down"
+          description: "The postgres exporter has not been able to query PostgreSQL for 1 minute. orders and incident-manager cannot read or write data."
+          runbook: "docs/runbooks/incidentlens-postgres-down.md"
+
+      - alert: IncidentLensPostgresConnectionsHigh
+        # Connections in use (all databases) as a share of max_connections (100).
+        # At 100% new connections are refused: the "connection exhaustion" failure.
+        expr: |
+          sum by (namespace, service) (pg_stat_database_numbackends{namespace="incidentlens"})
+          /
+          max by (namespace, service) (pg_settings_max_connections{namespace="incidentlens"})
+          > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL connections at {{ $value | humanizePercentage }} of the limit"
+          description: "More than 80% of PostgreSQL's max_connections have been in use for 5 minutes (now {{ $value | humanizePercentage }}). At 100% new connections are refused and requests fail."
+          runbook: "docs/runbooks/incidentlens-postgres-connections-high.md"

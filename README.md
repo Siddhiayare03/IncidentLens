@@ -7,13 +7,13 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
 > **Current status: Phase 4, SRE and incident management (in progress).**
-> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and every alert also opens (or joins) an incident in the incident-manager service, which deduplicates, classifies severity, auto-resolves and measures MTTD/MTTA/MTTR, stored in PostgreSQL. Every alert links to a step-by-step runbook, and incident-manager drafts the postmortem from the incident's record. Chaos tests and AI come next.
+> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and every alert also opens (or joins) an incident in the incident-manager service, which deduplicates, classifies severity, auto-resolves and measures MTTD/MTTA/MTTR. Orders and incidents are stored in PostgreSQL, whose own health is monitored too. Every alert links to a step-by-step runbook, and incident-manager drafts the postmortem from the incident's record. Chaos tests and AI come next.
 
 ## Services
 
 | Service | Port | What it does | Endpoints |
 |---|---|---|---|
-| Orders | 8001 | Creates and lists orders | `POST /orders`, `GET /orders`, `GET /orders/{id}` |
+| Orders | 8001 | Creates and lists orders, stored in PostgreSQL ([docs/database.md](docs/database.md#orders-on-postgresql-milestone-45)) | `POST /orders`, `GET /orders?limit=&offset=`, `GET /orders/{id}` |
 | Payments | 8002 | Records payments for orders | `POST /payments`, `GET /payments`, `GET /payments/{id}` |
 | Inventory | 8003 | Tracks stock levels (starts with 3 sample items) | `GET /inventory`, `GET /inventory/{item_id}`, `PUT /inventory/{item_id}` |
 | Incident Manager | 8004 | Records incidents and their timelines in PostgreSQL; turns alerts into incidents ([docs/incident-manager.md](docs/incident-manager.md)) | `POST /incidents`, `GET /incidents`, `GET /incidents/{id}`, `PATCH /incidents/{id}`, `POST /incidents/{id}/notes`, `GET /incidents/stats`, `POST /webhooks/alertmanager` |
@@ -44,11 +44,11 @@ IncidentLens/
 │   ├── gitops.md             Argo CD: deploy, roll back, pause, troubleshoot
 │   ├── slo.md                SLIs, SLOs, error budgets, burn-rate alerts
 │   ├── incident-manager.md   Incident API, lifecycle, webhook, postmortem drafts, data model
-│   └── database.md           PostgreSQL: passwords, psql, backups, troubleshooting
+│   └── database.md           PostgreSQL: passwords, orders database, metrics, psql, backups
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
 │   ├── argocd/               Argo CD settings, AppProject, root app, apps/ (services, postgres, monitoring, traffic)
-│   ├── postgres/             PostgreSQL StatefulSet, Service, first-start script, NetworkPolicy
+│   ├── postgres/             PostgreSQL StatefulSet (+ metrics exporter), Service, first-start script, provisioning Job, NetworkPolicy
 │   ├── traffic/              Synthetic traffic generator (keeps the SLIs measurable)
 │   ├── helm/
 │   │   ├── incidentlens-service/     Shared Helm chart (Deployment, Service, ServiceMonitor)
@@ -73,7 +73,7 @@ IncidentLens/
     │   │   ├── tracing.py    OpenTelemetry tracing setup
     │   │   ├── models.py     Pydantic models (valid request/response shapes)
     │   │   ├── routes.py     Business endpoints (/orders)
-    │   │   └── storage.py    In-memory data store (replaced by PostgreSQL later)
+    │   │   └── storage.py    Order storage in PostgreSQL (since 4.5; db.py, db_models.py, migrations/)
     │   ├── tests/            pytest tests
     │   ├── Dockerfile        How to build the container image
     │   ├── .dockerignore     Files kept out of the image
@@ -124,22 +124,34 @@ pytest
 cd ..\..
 ```
 
-incident-manager has its own packages and needs **Docker Desktop running**: its tests start a throwaway PostgreSQL container. See [docs/incident-manager.md](docs/incident-manager.md#tests).
+**orders** (since 4.5) and **incident-manager** need **Docker Desktop running**: their tests start a throwaway PostgreSQL container. incident-manager has its own packages: see [docs/incident-manager.md](docs/incident-manager.md#tests).
 
 Expected output (Orders shown):
 
 ```
-42 passed in 0.82s
+63 passed in 21.40s
 ```
 
-The tests check successful requests, invalid input (HTTP 422), missing records (HTTP 404), the health endpoint, metrics, log format and tracing. Each test gets a fresh, empty data store, so tests can't affect each other.
+The tests check successful requests, invalid input (HTTP 422), missing records (HTTP 404), the health endpoint, metrics, log format and tracing; for orders also paging, the database being down (HTTP 503) and the migrations. Each test starts with empty data, so tests can't affect each other.
 
 ## 3. Run a service locally
 
+**orders needs a database** (since Milestone 4.5). Start a throwaway PostgreSQL container first, with the same names as in the cluster (its data is lost when it's removed):
+
+```powershell
+docker run -d --name orders-db -p 5432:5432 -e POSTGRES_USER=orders -e POSTGRES_PASSWORD=local-dev-only -e POSTGRES_DB=orders postgres:19.0-trixie
+Copy-Item services\orders\.env.example services\orders\.env    # then set DATABASE_PASSWORD=local-dev-only in it
+```
+
+Then:
+
 ```powershell
 cd services\orders
+python -m app.migrate                       # creates the orders table
 uvicorn app.main:app --port 8001 --reload
 ```
+
+payments and inventory need no database: just `uvicorn` in their folder.
 
 - `uvicorn` is the web server that runs the FastAPI app.
 - `app.main:app` means "the variable `app` inside `app/main.py`".
@@ -167,7 +179,7 @@ Expected output:
 ```
 status service version
 ------ ------- -------
-ok     orders  0.5.0
+ok     orders  0.6.0
 ```
 
 Try the business endpoints:
@@ -185,7 +197,7 @@ Invoke-RestMethod http://localhost:8003/inventory
 
 Or open `http://localhost:8001/docs` in a browser and use the **Try it out** buttons.
 
-Data is kept in memory, so it is lost when a service restarts. This is expected in Phase 1.
+payments and inventory keep their data in memory, so it is lost when they restart. orders keeps it in PostgreSQL (`docker rm -f orders-db` when you're done).
 
 ## 4. Build and run with Docker
 
@@ -203,14 +215,16 @@ docker build -t incidentlens-inventory:0.5.0 services\inventory
 Run a container from an image:
 
 ```powershell
-docker run -d --rm --name orders -p 8001:8001 incidentlens-orders:0.5.0
-Invoke-RestMethod http://localhost:8001/health
-docker logs orders
-docker stop orders
+docker run -d --rm --name payments -p 8002:8002 incidentlens-payments:0.5.0
+Invoke-RestMethod http://localhost:8002/health
+docker logs payments
+docker stop payments
 ```
 
+(orders also needs its database and `DATABASE_*` settings, so it's easiest to run it with `uvicorn` as above, or in the cluster.)
+
 - `-d` runs it in the background. `--rm` deletes the container when it stops.
-- `-p 8001:8001` connects port 8001 on your computer to port 8001 in the container.
+- `-p 8002:8002` connects port 8002 on your computer to port 8002 in the container.
 - `docker logs` shows what the service printed. `docker stop` stops it.
 
 The containers run as a normal user (`appuser`), not as root, which limits the damage if a service is ever compromised.
@@ -246,7 +260,7 @@ Full guide, including deploying, rolling back, pausing an app and troubleshootin
 
 ## 7. Monitoring
 
-Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Each service has **SLOs** (99.5 % of requests succeed, 99 % within 0.5 s, over 7 days) with error budgets and burn-rate alerts, shown on the **IncidentLens: SLOs and error budgets** dashboard ([docs/slo.md](docs/slo.md)); a small in-cluster generator keeps synthetic traffic flowing. Fourteen alert rules (service down, error rate, latency, OOM, bad image, error budget burn, incident webhook failing...) fire into Alertmanager, which posts them to a Discord channel (🔴 when they fire, ✅ when they clear) and sends them to incident-manager, which opens and resolves incidents ([docs/incident-manager.md](docs/incident-manager.md#alertmanager-webhook)). See **[docs/alerts.md](docs/alerts.md)** for the alerts and how to test them, **[docs/runbooks/](docs/runbooks/README.md)** for what to do when one fires, and **[docs/notifications.md](docs/notifications.md)** for the Discord setup.
+Prometheus scrapes every service's `/metrics` endpoint. Grafana shows the **IncidentLens: Service Overview** dashboard: request rate, error rate, P95/P99 latency, restarts, memory, CPU throttling and business metrics. Each service has **SLOs** (99.5 % of requests succeed, 99 % within 0.5 s, over 7 days) with error budgets and burn-rate alerts, shown on the **IncidentLens: SLOs and error budgets** dashboard ([docs/slo.md](docs/slo.md)); a small in-cluster generator keeps synthetic traffic flowing. Sixteen alert rules (service down, error rate, latency, OOM, bad image, error budget burn, database down or out of connections, incident webhook failing...) fire into Alertmanager, which posts them to a Discord channel (🔴 when they fire, ✅ when they clear) and sends them to incident-manager, which opens and resolves incidents ([docs/incident-manager.md](docs/incident-manager.md#alertmanager-webhook)). See **[docs/alerts.md](docs/alerts.md)** for the alerts and how to test them, **[docs/runbooks/](docs/runbooks/README.md)** for what to do when one fires, and **[docs/notifications.md](docs/notifications.md)** for the Discord setup.
 
 ```powershell
 .\scripts\generate-traffic.ps1          # send test traffic
@@ -320,6 +334,6 @@ Settings are checked when the service starts: an invalid value stops the service
 1. Local Application Foundation ✅
 2. Kubernetes and Observability ✅
 3. CI/CD and GitOps ✅ (CI, image publishing, GitOps with Argo CD, Discord notifications)
-4. **SRE and Incident Management** (current: SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅; chaos scenarios next)
+4. **SRE and Incident Management** (current: SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅, orders on PostgreSQL ✅; chaos scenarios next)
 5. AI Investigation Engine
 6. Evaluation and Controlled Remediation

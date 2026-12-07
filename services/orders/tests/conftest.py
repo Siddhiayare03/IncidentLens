@@ -1,14 +1,32 @@
-"""Shared pytest fixtures."""
+"""Shared pytest fixtures.
 
-import pytest
-from fastapi.testclient import TestClient
-from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+Since Milestone 4.5 the tests use a real PostgreSQL: testcontainers starts a throwaway
+Postgres container (same image as in the cluster) once for the whole test run and
+removes it afterwards. Docker Desktop must be running.
+"""
 
-from app.main import app
-from app.storage import OrderStore, get_store
+import os
+
+# Settings require a database password. Set a dummy one before the app is imported;
+# the tests never use it (they connect to the test container instead).
+os.environ.setdefault("DATABASE_PASSWORD", "unused-in-tests")
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from opentelemetry import trace  # noqa: E402
+from opentelemetry.sdk.trace import TracerProvider  # noqa: E402
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter  # noqa: E402
+from sqlalchemy import Engine, create_engine, text  # noqa: E402
+from sqlalchemy.orm import sessionmaker  # noqa: E402
+
+from app import migrate  # noqa: E402
+from app.config import Settings  # noqa: E402
+from app.db import get_session, make_engine  # noqa: E402
+from app.main import app  # noqa: E402
+
+# Keep in step with deploy/postgres/statefulset.yaml.
+POSTGRES_IMAGE = "postgres:19.0-trixie"
 
 
 @pytest.fixture(scope="session")
@@ -32,11 +50,69 @@ def span_exporter(_session_span_exporter: InMemorySpanExporter) -> InMemorySpanE
     return _session_span_exporter
 
 
+@pytest.fixture(scope="session")
+def postgres_settings(_session_span_exporter) -> Settings:
+    """Start the PostgreSQL container once; return settings that point at it."""
+    from testcontainers.community.postgres import PostgresContainer
+
+    container = PostgresContainer(POSTGRES_IMAGE, username="orders", password="test-password",
+                                  dbname="orders")
+    container.start()
+    try:
+        yield Settings(
+            database_host=container.get_container_host_ip(),
+            database_port=int(container.get_exposed_port(5432)),
+            database_password="test-password",
+        )
+    finally:
+        container.stop()
+
+
+@pytest.fixture(scope="session")
+def engine(postgres_settings: Settings) -> Engine:
+    """An engine for the test database, with the schema created by the real migrations."""
+    engine = make_engine(postgres_settings)
+    migrate.upgrade(engine)
+    yield engine
+    engine.dispose()
+
+
 @pytest.fixture
-def client() -> TestClient:
-    """A test client that uses a fresh, empty store for every test."""
-    fresh_store = OrderStore()
-    app.dependency_overrides[get_store] = lambda: fresh_store
+def client(engine: Engine) -> TestClient:
+    """A test client whose requests use an emptied test database."""
+    with engine.begin() as conn:
+        conn.execute(text("TRUNCATE orders"))
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+
+    def test_session():
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = test_session
     with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture(scope="session")
+def unreachable_engine() -> Engine:
+    """An engine pointing at a port where no database listens (connection refused)."""
+    engine = create_engine("postgresql+psycopg://nobody:nothing@127.0.0.1:1/none",
+                           connect_args={"connect_timeout": 1})
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def client_without_database(unreachable_engine: Engine) -> TestClient:
+    """A test client whose database is down."""
+    session_factory = sessionmaker(bind=unreachable_engine)
+
+    def broken_session():
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = broken_session
+    with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
     app.dependency_overrides.clear()

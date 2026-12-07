@@ -3,9 +3,10 @@
 # Real systems have users; this local cluster only has us. Guide: docs/slo.md.
 #
 # Every round: GET /orders, GET /payments, GET /inventory (expected 200).
-# Every 10th round also: GET an order that doesn't exist (404) and an invalid payment (422).
-# 4xx answers count as SUCCESS for the availability SLO (the client made the mistake).
-# Only reads and invalid requests: nothing is created, so the services' memory doesn't grow.
+# Every 10th round also: GET an order that doesn't exist (404), an invalid payment (422),
+# and creates one order (201). 4xx answers count as SUCCESS for the availability SLO (the
+# client made the mistake). Orders are stored in PostgreSQL (Milestone 4.5): about 2,900
+# small rows a day; GET /orders returns only the newest 50, so it doesn't slow down.
 #
 # Deployed by Argo CD (deploy/argocd/apps/traffic.yaml). To stop it for a while, pause the app
 # (docs/gitops.md, "Pause an app") and scale it to 0.
@@ -50,6 +51,9 @@ spec:
                 if [ $((round % 10)) -eq 0 ]; then
                   hit http://orders:8001/orders/00000000-0000-0000-0000-000000000000
                   hit -X POST -H 'Content-Type: application/json' -d '{}' http://payments:8002/payments
+                  # Since 4.5 orders are stored in PostgreSQL: one real write every ~30 s
+                  # (~2,900 rows a day), so the database path is exercised too.
+                  hit -X POST -H 'Content-Type: application/json' -d '{"customer_id":"traffic","item_id":"item-001","quantity":1}' http://orders:8001/orders
                 fi
                 if [ $((round % 600)) -eq 0 ]; then echo "traffic-generator: $round rounds sent"; fi
               done

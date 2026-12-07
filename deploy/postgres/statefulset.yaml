@@ -1,4 +1,5 @@
-# PostgreSQL: the database where incident-manager stores incidents. Guide: docs/database.md.
+# PostgreSQL: the database of incident-manager (incidents) and orders (orders). Guide: docs/database.md.
+# The exporter sidecar publishes database metrics for Prometheus (Milestone 4.5).
 #
 # A StatefulSet (not a Deployment) because a database needs:
 #   - a stable identity: the pod is always called postgres-0, and is replaced, never duplicated;
@@ -28,6 +29,10 @@ spec:
       labels:
         app.kubernetes.io/name: postgres
         app.kubernetes.io/part-of: incidentlens
+      annotations:
+        # `kubectl exec/logs postgres-0` without -c means the database container, not the
+        # exporter sidecar, so the commands in docs/database.md keep working.
+        kubectl.kubernetes.io/default-container: postgres
     spec:
       automountServiceAccountToken: false   # Postgres never talks to the Kubernetes API
       # Postgres' own user in the official image (uid 999), never root.
@@ -107,6 +112,40 @@ spec:
               mountPath: /var/run/postgresql
             - name: tmp
               mountPath: /tmp
+        # Sidecar: publishes database statistics (connections, transactions, size, up) for
+        # Prometheus on :9187 (Milestone 4.5). It connects through the local socket in the
+        # shared /var/run/postgresql folder as role postgres_exporter, which can only read
+        # statistics (pg_monitor) and has no password: logins over the network need one,
+        # so that role can't be used from outside this pod. The role is created by
+        # provision-job.yaml.
+        - name: exporter
+          image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9187
+          env:
+            - name: DATA_SOURCE_NAME
+              value: "postgresql://postgres_exporter@/postgres?host=/var/run/postgresql&sslmode=disable"
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          # No readiness probe on purpose: a pod is ready only when ALL its containers are,
+          # so a stuck exporter would take the database out of its Service. If the exporter
+          # fails, Prometheus' scrape fails instead (IncidentLensServiceDown for "postgres").
+          volumeMounts:
+            - name: run
+              mountPath: /var/run/postgresql
+              readOnly: true
       volumes:
         - name: init
           configMap:

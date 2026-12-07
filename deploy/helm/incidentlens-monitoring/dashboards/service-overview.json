@@ -914,13 +914,162 @@
     },
     {
       "type": "row",
+      "title": "PostgreSQL (data of orders and incident-manager)",
+      "id": 26,
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 51
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Database connections (% of max_connections)",
+      "id": 27,
+      "description": "Connections in use per database, as a share of PostgreSQL's limit (max_connections, 100). At 100% new connections are refused (connection exhaustion). IncidentLensPostgresConnectionsHigh fires above 80% for 5 minutes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 52
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "legendFormat": "{{datname}}",
+          "expr": "100 * sum by (datname) (pg_stat_database_numbackends{namespace=\"incidentlens\", datname!~\"template.*\"}) / scalar(max(pg_settings_max_connections{namespace=\"incidentlens\"}))"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Database transactions per second",
+      "id": 28,
+      "description": "Committed and rolled-back transactions per second, per database. A jump in rollbacks often means errors in the app; a drop to zero with traffic still coming means the app can't reach the database.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 52
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "legendFormat": "{{datname}} commits",
+          "expr": "sum by (datname) (rate(pg_stat_database_xact_commit{namespace=\"incidentlens\", datname=~\"orders|incidents\"}[5m]))"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B",
+          "legendFormat": "{{datname}} rollbacks",
+          "expr": "sum by (datname) (rate(pg_stat_database_xact_rollback{namespace=\"incidentlens\", datname=~\"orders|incidents\"}[5m]))"
+        }
+      ]
+    },
+    {
+      "type": "row",
       "title": "Logs (Loki)",
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 51
+        "y": 60
       },
       "id": 19,
       "panels": []
@@ -938,7 +1087,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 52
+        "y": 61
       },
       "fieldConfig": {
         "defaults": {
@@ -991,7 +1140,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 60
+        "y": 69
       },
       "options": {
         "showTime": true,
@@ -1025,7 +1174,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 60
+        "y": 69
       },
       "options": {
         "showTime": true,
@@ -1054,7 +1203,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 70
+        "y": 79
       },
       "id": 23,
       "panels": []
@@ -1072,7 +1221,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 71
+        "y": 80
       },
       "options": {
         "showHeader": true,
@@ -1109,7 +1258,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 71
+        "y": 80
       },
       "options": {
         "showHeader": true,
