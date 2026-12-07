@@ -1,0 +1,19 @@
+# Tells Prometheus to scrape the postgres-exporter sidecar (statefulset.yaml) every 30 s.
+# Its series get the labels namespace="incidentlens" and service="postgres", so the
+# generic IncidentLensServiceDown alert also covers the exporter, and the database alerts
+# (IncidentLensPostgresDown, IncidentLensPostgresConnectionsHigh) find the right service.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: incidentlens
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s

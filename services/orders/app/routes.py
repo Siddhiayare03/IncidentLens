@@ -3,7 +3,7 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from opentelemetry import trace
 
 from app.metrics import ORDERS_CREATED
@@ -32,8 +32,13 @@ def create_order(order_in: OrderCreate, store: StoreDep) -> Order:
 
 
 @router.get("", response_model=list[Order])
-def list_orders(store: StoreDep) -> list[Order]:
-    return store.list_all()
+def list_orders(
+    store: StoreDep,
+    limit: Annotated[int, Query(ge=1, le=200, description="Orders per page")] = 50,
+    offset: Annotated[int, Query(ge=0, description="Orders to skip")] = 0,
+) -> list[Order]:
+    """Newest first, one page at a time (default: the 50 newest)."""
+    return store.list_page(limit, offset)
 
 
 @router.get("/{order_id}", response_model=Order)

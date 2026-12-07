@@ -6,7 +6,8 @@ A fixed, explainable rule, with no AI. Two questions:
      degraded  users are served, but badly (slow, unstable)
      risk      no user impact yet, but heading there
 2. How important is the service?  -> its *tier* (from the SERVICE_TIERS setting)
-     tier 1    customer-facing and revenue-critical (orders, payments)
+     tier 1    customer-facing and revenue-critical (orders, payments), and
+               postgres, which orders depends on (since 4.5)
      tier 2    everything else
 
                  tier 1   tier 2
@@ -26,6 +27,7 @@ ALERT_CATEGORIES: dict[str, str] = {
     "IncidentLensNoAvailablePods": "outage",
     "IncidentLensHighErrorRate": "outage",
     "IncidentLensAvailabilityBudgetFastBurn": "outage",
+    "IncidentLensPostgresDown": "outage",            # orders and incident-manager fail too
     "IncidentLensHighLatency": "degraded",
     "IncidentLensLatencyBudgetFastBurn": "degraded",
     "IncidentLensAvailabilityBudgetSlowBurn": "degraded",
@@ -36,6 +38,7 @@ ALERT_CATEGORIES: dict[str, str] = {
     "IncidentLensMemoryNearLimit": "risk",
     "IncidentLensCPUThrottling": "risk",
     "IncidentLensIncidentWebhookFailing": "risk",
+    "IncidentLensPostgresConnectionsHigh": "risk",   # at 100% it becomes an outage
 }
 
 SEVERITY_MATRIX: dict[tuple[str, int], str] = {

@@ -63,6 +63,8 @@ Invoke-RestMethod -Method Post "http://localhost:8004/incidents/$($inc.id)/notes
 | IncidentLensMemoryNearLimit | warning | [incidentlens-memory-near-limit.md](incidentlens-memory-near-limit.md) |
 | IncidentLensCPUThrottling | warning | [incidentlens-cpu-throttling.md](incidentlens-cpu-throttling.md) |
 | IncidentLensIncidentWebhookFailing | warning | [incidentlens-incident-webhook-failing.md](incidentlens-incident-webhook-failing.md) |
+| IncidentLensPostgresDown | critical | [incidentlens-postgres-down.md](incidentlens-postgres-down.md) |
+| IncidentLensPostgresConnectionsHigh | warning | [incidentlens-postgres-connections-high.md](incidentlens-postgres-connections-high.md) |
 | IncidentLensAvailabilityBudgetFastBurn / SlowBurn | critical / warning | [incidentlens-availability-budget-burn.md](incidentlens-availability-budget-burn.md) |
 | IncidentLensLatencyBudgetFastBurn / SlowBurn | critical / warning | [incidentlens-latency-budget-burn.md](incidentlens-latency-budget-burn.md) |
 

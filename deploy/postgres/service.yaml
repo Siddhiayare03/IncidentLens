@@ -16,3 +16,7 @@ spec:
     - name: postgres
       port: 5432
       targetPort: postgres
+    # Database statistics from the exporter sidecar (scraped by Prometheus: servicemonitor.yaml).
+    - name: metrics
+      port: 9187
+      targetPort: metrics

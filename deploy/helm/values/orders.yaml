@@ -5,3 +5,27 @@ image:
   repository: ghcr.io/siddhiayare03/incidentlens-orders
   tag: "sha-c2ecb81"
 port: 8001
+
+# The chart's defaults are repeated so this file shows the whole environment (Helm merges maps).
+env:
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  TRACING_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://alloy.monitoring.svc:4318"
+  # PostgreSQL (Milestone 4.5, docs/database.md). Role and database are created by
+  # deploy/postgres/provision-job.yaml.
+  DATABASE_HOST: "postgres.incidentlens.svc"
+  DATABASE_PORT: "5432"
+  DATABASE_NAME: "orders"
+  DATABASE_USER: "orders"
+
+# The database password, from a hand-made Secret (never in Git): docs/database.md.
+secretEnv:
+  DATABASE_PASSWORD:
+    secretName: orders-db-credentials
+    key: password
+
+# Before the app starts: wait for PostgreSQL, then create/upgrade the orders table.
+migrations:
+  enabled: true
+  command: ["python", "-m", "app.migrate"]

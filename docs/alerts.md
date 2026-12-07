@@ -53,6 +53,8 @@ Each alert name links to its runbook.
 | [IncidentLensMemoryNearLimit](runbooks/incidentlens-memory-near-limit.md) | Memory > 90% of the limit | 5m | warning | OOM (early warning) |
 | [IncidentLensCPUThrottling](runbooks/incidentlens-cpu-throttling.md) | Throttled in > 50% of CPU periods | 10m | warning | CPU throttling |
 | [IncidentLensIncidentWebhookFailing](runbooks/incidentlens-incident-webhook-failing.md) | Alertmanager can't deliver alerts to incident-manager's webhook | 5m | warning | (monitors the incident pipeline itself) |
+| [IncidentLensPostgresDown](runbooks/incidentlens-postgres-down.md) | The exporter can't query PostgreSQL (`pg_up == 0`) | 1m | critical | database down |
+| [IncidentLensPostgresConnectionsHigh](runbooks/incidentlens-postgres-connections-high.md) | More than 80% of `max_connections` in use | 5m | warning | DB connection exhaustion |
 
 Design notes:
 
@@ -61,6 +63,7 @@ Design notes:
 - **A correct `service` label.** Kubernetes metrics (from kube-state-metrics and cAdvisor) carry `service="<the exporter>"`, which is misleading. The rules aggregate by `container` or `deployment` and copy that name into `service` with `label_replace`.
 - **`ErrImagePull` ↔ `ImagePullBackOff`.** Kubernetes switches between the two while retrying. The rule ignores the `reason` so the alert stays one steady series and its `for:` timer isn't restarted at every switch.
 - **Init containers.** incident-manager's image is pulled first by its `migrations` init container; the app container then only waits in `PodInitializing`, which the first half of ImagePullFailure doesn't see. A second half (`or`) watches `kube_pod_init_container_status_waiting_reason` and takes the service name from the pod name (`incident-manager-767b94c466-72xqr` → `incident-manager`). Added in 4.3 after this gap was found in 4.2.
+- **The database (4.5).** `IncidentLensPostgresDown` and `IncidentLensPostgresConnectionsHigh` use the metrics of the postgres-exporter sidecar ([database.md](database.md#database-metrics-postgres-exporter)), whose series carry `service="postgres"`. If the exporter itself can't be scraped, the generic `IncidentLensServiceDown` fires for `postgres`. A database outage also shows up as `HighErrorRate` on orders (it answers 503): one incident per service, so expect both.
 - **Every alert also becomes an incident.** Alertmanager sends each IncidentLens alert to Discord *and* to incident-manager, which opens, correlates and resolves incidents ([incident-manager.md](incident-manager.md#alertmanager-webhook)). Each alert is classified there as an outage, degraded or risk alert; a new alert rule must be added to `ALERT_CATEGORIES` in `app/classification.py` (a test fails otherwise).
 - kube-prometheus-stack also ships general alerts (`KubePodCrashLooping`, `KubeContainerWaiting`...) that can fire for the same problem later. They stay on; ours are faster, service-aware and have runbooks.
 
@@ -91,7 +94,7 @@ Expected output:
 
 ```
 Checking ../rules/incidentlens-alerts.yaml
-  SUCCESS: 9 rules found
+  SUCCESS: 12 rules found
 
 Processing test file: incidentlens-alerts.test.yaml
   SUCCESS
@@ -117,7 +120,7 @@ Prometheus and Alertmanager reload their configuration within about a minute, wi
 kubectl --context kind-incidentlens -n monitoring get prometheusrule incidentlens-monitoring-alerts
 ```
 
-Then, with the Prometheus port-forward running ([observability.md](observability.md#open-the-tools)), open http://localhost:9090/alerts. The groups `incidentlens.availability` and `incidentlens.kubernetes` list 9 rules, all green (**Inactive**) on a healthy cluster.
+Then, with the Prometheus port-forward running ([observability.md](observability.md#open-the-tools)), open http://localhost:9090/alerts. The groups `incidentlens.availability`, `incidentlens.kubernetes`, `incidentlens.pipeline` and `incidentlens.database` list 12 rules, all green (**Inactive**) on a healthy cluster.
 
 ## See alerts
 

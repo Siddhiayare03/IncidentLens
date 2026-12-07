@@ -168,14 +168,14 @@ A fixed rule in `app/classification.py`, with no AI. It is explainable, and it's
 AI is compared against in Phase 6. Two questions: what kind of problem is the alert about
 (**category**), and how important is the service (**tier**)?
 
-| Category | Alerts | Tier 1 (orders, payments) | Tier 2 (inventory, incident-manager, others) |
+| Category | Alerts | Tier 1 (orders, payments, postgres) | Tier 2 (inventory, incident-manager, others) |
 |---|---|---|---|
-| **outage**: users can't use it | ServiceDown, NoAvailablePods, HighErrorRate, AvailabilityBudgetFastBurn | **sev1** | sev2 |
+| **outage**: users can't use it | ServiceDown, NoAvailablePods, HighErrorRate, AvailabilityBudgetFastBurn, PostgresDown | **sev1** | sev2 |
 | **degraded**: served, but badly | HighLatency, LatencyBudgetFastBurn, both SlowBurns, OOMKilled, ContainerRestarting | sev2 | sev3 |
-| **risk**: no user impact yet | ImagePullFailure, MemoryNearLimit, CPUThrottling, IncidentWebhookFailing | sev4 | sev4 |
+| **risk**: no user impact yet | ImagePullFailure, MemoryNearLimit, CPUThrottling, IncidentWebhookFailing, PostgresConnectionsHigh | sev4 | sev4 |
 
 - An alert that isn't in the table uses its `severity` label: `critical` → degraded, otherwise risk. A test fails if an alert rule in the repository is missing from the table, so new rules are classified on purpose.
-- Tiers come from the `SERVICE_TIERS` setting (JSON), not from code.
+- Tiers come from the `SERVICE_TIERS` setting (JSON; defaults in `app/config.py`). `postgres` is tier 1 since 4.5, because orders (tier 1) can't work without it.
 - An incident's severity is its **worst** alert's. It goes **up** automatically when a worse alert joins, and never down: only a human lowers it (`PATCH`).
 
 ### Create the webhook token (once per cluster)
