@@ -275,3 +275,35 @@ Automated backups (for example to S3) belong to the AWS phase.
 | Delete `postgres-0` → back to Ready | 6 s; the incident and its 4 timeline events were still there |
 | incident-manager during the Postgres restart | kept running, 0 restarts (connections are checked before use and reopened) |
 | NetworkPolicy | from an orders pod: connection timed out; from incident-manager: connected |
+
+## Measured (2026-12-07): orders on Postgres, and a database-down drill
+
+| Check | Result |
+|---|---|
+| Delete the orders pod | the new pod still returned the oldest order (data survives restarts and deploys) |
+| Isolation | role `orders` can't connect to `incidents`, and `incident_manager` can't connect to `orders` ("permission denied ... CONNECT privilege"); a payments pod can't reach port 5432 |
+| Exporter | `pg_up` 1; one connection each from orders and incident-manager; ~0.33 orders commits/s |
+
+**Drill:** Argo CD paused (root, then `postgres`), `kubectl scale statefulset postgres --replicas=0` at **T0 = 17:49:01 UTC**, Argo CD resumed at T0 + 6:31.
+
+| Time | What happened |
+|---|---|
+| T0 + 0:19 | orders: every request **503** "Database unavailable" in ~180 ms; orders stays ready (by design). incident-manager **0/1 not ready** |
+| T0 + 0:41 | `IncidentLensPostgresDown` pending, through `absent(pg_up)`: the whole pod is gone, so `pg_up` disappears rather than becoming 0 |
+| **T0 + 1:41** | **`IncidentLensPostgresDown` fires** (time to detect) |
+| from T0 + ~2 min | Alertmanager's first webhook to incident-manager: "connection refused"; it keeps retrying |
+| T0 + 3:29 | `IncidentLensNoAvailablePods` fires for incident-manager |
+| T0 + 4:08 | Alertmanager gives up on a first notification; `IncidentLensIncidentWebhookFailing` pending |
+| T0 + 4:21 | orders `IncidentLensAvailabilityBudgetFastBurn` fires |
+| T0 + 6:24 | orders `IncidentLensHighErrorRate` fires |
+| T0 + 6:31 | Argo CD resumed; T0 + 6:41 `postgres-0` 2/2 ready (10 s) |
+| T0 + 6:58 | the three incidents are created from the retries (postgres sev1, orders sev1, incident-manager sev2) |
+| T0 + 7:11 | `IncidentLensPostgresDown` resolved; the postgres incident auto-resolved at T0 + 8:09 |
+| T0 + ~9:08 | `IncidentLensIncidentWebhookFailing` fires, after recovery (its 10-minute window still holds the failures) |
+
+Findings:
+
+- **orders recovered by itself**, 0 restarts: `pool_pre_ping` throws away dead connections. All 46 orders were still there, and a new order was saved.
+- **An outage of the shared database can't be recorded while it lasts**, because incident-manager uses the same database. Discord still receives the alerts; Alertmanager's retries create the incidents afterwards. Their `started_at` is when the alert fired (T0 + 1:41), not when the database stopped.
+- `IncidentLensIncidentWebhookFailing` is a late "an incident record was missed" warning, not an early signal.
+- orders' `HighErrorRate` fired after 6 minutes and kept firing for minutes after recovery: it averages over a 5-minute window. `IncidentLensPostgresDown` is the fast, precise signal.
