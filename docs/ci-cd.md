@@ -38,13 +38,14 @@ File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every versio
 | Job | What it does | Same as locally |
 |---|---|---|
 | **Tests (orders / payments / inventory / incident-manager)** | Installs Python 3.12 and the service's packages, runs pytest. incident-manager's tests start a throwaway PostgreSQL container (testcontainers; the runners have Docker) | `cd services\orders; pytest` |
+| **Tests (loadtest)** | pytest for the load test's own logic (`loadtest/locustfile.py`: which answers count as success, the step stages). No service is called | `cd loadtest; pytest` ([load-testing.md](load-testing.md)) |
 | **Helm charts** | No chaos switch (`CHAOS_*`) in `deploy/helm/values/`; `helm lint` + `helm template` for both charts, with each service's values | [helm.md](helm.md), [chaos.md](chaos.md#safety-rules) |
 | **Alert rules (promtool)** | `promtool check rules` + `promtool test rules` for every file in the monitoring chart (alerts and [SLOs](slo.md)) | [alerts.md](alerts.md#test-the-rules-promtool) |
 | **Alertmanager config (amtool)** | Takes the Alertmanager section out of `kube-prometheus-stack-values.yaml`, runs `amtool check-config` and renders the Discord message for a sample firing and resolved alert (shown on the run's Summary page) | [notifications.md](notifications.md#change-the-message) |
 | **Docker image (orders / payments / inventory / incident-manager)** | Builds each image, scans it with Trivy, and (only on `main` and version tags) pushes it to GHCR. Runs after the checks above pass | `docker build services\orders` |
 | **Deploy (update image tags in Git)** | Only on `main`, after the images are pushed: sets `tag: "sha-<commit>"` in `deploy/helm/values/*.yaml` and pushes that commit as `github-actions[bot]`. Argo CD deploys it ([gitops.md](gitops.md)) | – |
 
-That is 9 jobs on a pull request (the 6 checks in parallel, then the 3 image jobs) and 10 on `main` (plus Deploy). A run takes about 2–3 minutes.
+That is 10 jobs on a pull request (the 7 checks in parallel, then the 3 image jobs) and 11 on `main` (plus Deploy). A run takes about 2–3 minutes.
 
 Design notes:
 
@@ -55,6 +56,22 @@ Design notes:
 - **Caching:** pip packages and Docker layers are cached between runs, so later runs are faster.
 - **`fail-fast: false`:** if one service's tests fail, the others still finish, so you see every problem at once.
 - **`concurrency`:** on a pull request, a new push cancels the old, now outdated run. On `main` and tags every run finishes, so every commit gets its image.
+
+### Image tags exist
+
+File: `.github/workflows/image-tags.yaml`, a separate small workflow. It runs on pull requests and pushes to `main` that change `deploy/helm/values/`, and on demand. It runs [`scripts/ci/check-image-tags.sh`](../scripts/ci/check-image-tags.sh), which reads `repository` and `tag` from every values file and asks GHCR whether that image exists (`docker manifest inspect`; the packages are public, so no login).
+
+Why: Argo CD deploys whatever tag Git says. A tag that was never pushed (a typo, a commit that was only built on a branch, a revert to an image that is gone) used to show up only in the cluster, as `ImagePullFailure` (the [4.4 drill](postmortems/2026-12-06-orders-bad-image.md)). Now the pull request turns red first. It is a separate workflow because `ci.yaml` deliberately skips values-only pushes (see above), which are exactly the changes that can point at a missing image. The Deploy job's own commits don't start it, but their images were pushed by the same run a minute earlier.
+
+Run it locally (Git Bash, Docker Desktop running):
+
+```powershell
+bash scripts/ci/check-image-tags.sh
+```
+
+Expected output: one `OK  ghcr.io/siddhiayare03/incidentlens-<service>:sha-...` line per service and `Checked 4 image tag(s).` A missing tag prints `MISSING ...` and the exit code is 1.
+
+It is **not** a required check on purpose: it only runs when a values file changes, and GitHub keeps waiting for a required check that a `paths:` filter skipped, which would block every other pull request.
 
 ## Images and tags
 
@@ -195,6 +212,8 @@ gh run rerun --failed                # run only the failed jobs again
 | Docker image: `Check release version` | The Git tag differs from `service_version` / `appVersion` | Fix the versions in a pull request, merge, then tag the new commit with the next version |
 | Docker image: `denied: permission_denied` / `403` on push | The job lacks `packages: write`, or the package belongs to another repository | Check `permissions:` in `ci.yaml`; in the package settings, under **Manage Actions access**, give this repository **Write** |
 | Docker image jobs are **skipped** | A check they `need` failed | Fix the failing check first |
+| Image tags exist | A values file points at a tag GHCR doesn't have (`MISSING ...`) | Use a `sha-<7>` of a commit on `main` (CI pushed it) or a release version; check with `docker manifest inspect <image>:<tag>` |
+| Tests (loadtest) | The locustfile changed and its test no longer matches | `cd loadtest; pytest` |
 | Job never starts / "workflow file issue" | Invalid YAML in `ci.yaml` | The Actions tab shows the line number |
 | `refusing to allow an OAuth App to create or update workflow` when pushing | Your `gh` login lacks the `workflow` scope | `gh auth refresh -s workflow` |
 

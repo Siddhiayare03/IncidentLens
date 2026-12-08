@@ -1,0 +1,37 @@
+# Image tags exist: every tag in deploy/helm/values/*.yaml must exist in GHCR.
+# Guide: docs/ci-cd.md ("Image tags exist").
+#
+# A separate workflow because ci.yaml skips pushes that only change deploy/helm/values/
+# (so that reverting a deploy commit is a real rollback, docs/gitops.md), and exactly those
+# changes are the ones that can point at a missing image.
+#
+# The Deploy job's own commits don't start this (GitHub never starts workflows for pushes made
+# with GITHUB_TOKEN), but their tags were pushed by the same CI run just before.
+
+name: Image tags
+
+on:
+  pull_request:
+    paths:
+      - "deploy/helm/values/**"
+      - "scripts/ci/check-image-tags.sh"
+      - ".github/workflows/image-tags.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/helm/values/**"
+  workflow_dispatch:
+
+# Only reads the code; the GHCR packages are public, so no registry login is needed.
+permissions:
+  contents: read
+
+jobs:
+  image-tags:
+    name: Image tags exist in GHCR
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check every values file
+        run: bash scripts/ci/check-image-tags.sh

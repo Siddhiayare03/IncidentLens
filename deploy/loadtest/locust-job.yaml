@@ -1,0 +1,84 @@
+# Load test: runs Locust inside the cluster, without its web UI, then stops.
+# Guide: docs/load-testing.md. Started and cleaned up by scripts/loadtest/loadtest.ps1;
+# NOT managed by Argo CD (like deploy/chaos/), so it only runs when we ask for it.
+#
+# Why inside the cluster: from Windows the requests would go through `kubectl port-forward`,
+# a slow single tunnel, and we would measure the tunnel instead of the services.
+#
+# The locustfile comes from the ConfigMap "locustfile", which the script creates from
+# loadtest/locustfile.py. The values below are defaults; the script replaces them.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: loadtest-locust
+  labels:
+    app.kubernetes.io/name: loadtest-locust
+    app.kubernetes.io/part-of: incidentlens
+spec:
+  backoffLimit: 0                  # a failed load test is looked at, never retried by itself
+  activeDeadlineSeconds: 1800      # hard stop after 30 minutes, whatever happens
+  ttlSecondsAfterFinished: 3600    # cleaned up an hour after it finishes
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loadtest-locust
+        app.kubernetes.io/part-of: incidentlens
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false   # it never talks to the Kubernetes API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000                     # the image's "locust" user
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: locust
+          image: locustio/locust:2.48.0
+          args:
+            - -f
+            - /mnt/locust/locustfile.py
+            - --headless                    # no web UI: start, run, print the results, exit
+            - --only-summary                # print the tables once at the end, not every 2 s
+            - --users=$(USERS)              # ignored by the step profile (it sets its own)
+            - --spawn-rate=$(SPAWN_RATE)
+            - --run-time=$(RUN_TIME)
+            - --stop-timeout=10s            # let running requests finish
+            - --exit-code-on-error=0        # failed requests are results, not a crashed Job
+          env:
+            - name: LOAD_PROFILE
+              value: "constant"
+            - name: USERS
+              value: "20"
+            - name: SPAWN_RATE
+              value: "5"
+            - name: RUN_TIME
+              value: "5m"
+            - name: STEP_USERS
+              value: "10,25,50,100"
+            - name: STEP_SECONDS
+              value: "180"
+          resources:
+            requests:
+              cpu: 200m
+              memory: 128Mi
+            limits:
+              cpu: "1"                      # enough that Locust itself is never the bottleneck
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: locustfile
+              mountPath: /mnt/locust
+              readOnly: true
+            - name: tmp                     # Python and Locust need a writable /tmp
+              mountPath: /tmp
+      volumes:
+        - name: locustfile
+          configMap:
+            name: locustfile
+        - name: tmp
+          emptyDir: {}
