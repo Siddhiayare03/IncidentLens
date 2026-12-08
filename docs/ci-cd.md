@@ -38,7 +38,7 @@ File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every versio
 | Job | What it does | Same as locally |
 |---|---|---|
 | **Tests (orders / payments / inventory / incident-manager)** | Installs Python 3.12 and the service's packages, runs pytest. incident-manager's tests start a throwaway PostgreSQL container (testcontainers; the runners have Docker) | `cd services\orders; pytest` |
-| **Helm charts** | `helm lint` + `helm template` for both charts, with each service's values | [helm.md](helm.md) |
+| **Helm charts** | No chaos switch (`CHAOS_*`) in `deploy/helm/values/`; `helm lint` + `helm template` for both charts, with each service's values | [helm.md](helm.md), [chaos.md](chaos.md#safety-rules) |
 | **Alert rules (promtool)** | `promtool check rules` + `promtool test rules` for every file in the monitoring chart (alerts and [SLOs](slo.md)) | [alerts.md](alerts.md#test-the-rules-promtool) |
 | **Alertmanager config (amtool)** | Takes the Alertmanager section out of `kube-prometheus-stack-values.yaml`, runs `amtool check-config` and renders the Discord message for a sample firing and resolved alert (shown on the run's Summary page) | [notifications.md](notifications.md#change-the-message) |
 | **Docker image (orders / payments / inventory / incident-manager)** | Builds each image, scans it with Trivy, and (only on `main` and version tags) pushes it to GHCR. Runs after the checks above pass | `docker build services\orders` |

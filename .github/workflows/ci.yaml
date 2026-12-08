@@ -66,6 +66,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      # Chaos switches (CHAOS_*, docs/chaos.md) are set only by hand during a drill, never in
+      # Git: a switch committed here would be deployed by Argo CD and break a service for real.
+      - name: No chaos switches in deploy settings
+        run: |
+          if grep -rn "CHAOS_" deploy/helm/values/; then
+            echo "::error::CHAOS_* settings must never be committed to deploy/helm/values (docs/chaos.md)"
+            exit 1
+          fi
       - uses: azure/setup-helm@v5
         with:
           version: v4.2.2       # same version as on the development PC

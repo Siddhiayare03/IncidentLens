@@ -1,5 +1,6 @@
 # A firewall rule for the database pod. Allowed in:
-#   - port 5432 (SQL) from incident-manager, orders (Milestone 4.5) and the provisioning Job;
+#   - port 5432 (SQL) from incident-manager, orders (Milestone 4.5), the provisioning Job and
+#     the chaos connection hog (Milestone 4.6, only exists during a drill);
 #   - port 9187 (exporter metrics) from Prometheus only.
 # Every other pod (payments, inventory, the traffic generator...) is refused.
 #
@@ -31,6 +32,11 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: postgres-provision
+        # Chaos scenario 4 (deploy/chaos/db-connection-hog.yaml), present only during a drill.
+        # It still needs the orders password, like any other client.
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: chaos-db-connection-hog
       ports:
         - protocol: TCP
           port: 5432
