@@ -35,6 +35,7 @@ ALERT_CATEGORIES: dict[str, str] = {
     "IncidentLensOOMKilled": "degraded",
     "IncidentLensContainerRestarting": "degraded",
     "IncidentLensImagePullFailure": "risk",
+    "IncidentLensRolloutStuck": "risk",              # the old pod still serves (4.6 drill)
     "IncidentLensMemoryNearLimit": "risk",
     "IncidentLensCPUThrottling": "risk",
     "IncidentLensIncidentWebhookFailing": "risk",

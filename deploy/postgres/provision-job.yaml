@@ -10,7 +10,8 @@
 #   - role "orders" + database "orders" (owned by orders; nobody else may connect), with
 #     the password from the Secret orders-db-credentials (made by hand, never in Git);
 #   - role "postgres_exporter" for the metrics sidecar: pg_monitor (read statistics) only,
-#     no password, so it can log in only over the local socket inside the postgres pod.
+#     no password, so it can log in only over the local socket inside the postgres pod;
+#     it may use the reserved connection slots, so a full database can't blind monitoring.
 #
 # REQUIRED before it runs: the Secret orders-db-credentials (docs/database.md).
 # Run it again by hand: sync the postgres app (deploy/argocd/sync-now.yaml).
@@ -84,6 +85,9 @@ spec:
                 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'postgres_exporter') \gexec
               ALTER ROLE postgres_exporter WITH LOGIN PASSWORD NULL;
               GRANT pg_monitor TO postgres_exporter;
+              -- May use the reserved_connections slots (statefulset.yaml), so monitoring still
+              -- works when every normal connection is taken.
+              GRANT pg_use_reserved_connections TO postgres_exporter;
               GRANT CONNECT ON DATABASE postgres TO postgres_exporter;
               SQL
               echo "Provisioned: role and database orders, role postgres_exporter"

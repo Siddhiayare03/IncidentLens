@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     service_name: str = "incident-manager"
-    service_version: str = "0.6.0"
+    service_version: str = "0.7.0"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # "text" is easy to read on your PC; "json" is used in Kubernetes so Loki can parse it.
     log_format: Literal["text", "json"] = "text"
@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     # If a service's alert fires again within this many minutes after its incident was
     # resolved, the same incident is reopened instead of opening a new one (flapping).
     reopen_window_minutes: int = Field(default=30, ge=0, le=1440)
+    # A firing alert that Alertmanager hasn't re-sent for this many hours lost its "resolved"
+    # notification (Alertmanager re-sends firing alerts every hour to this webhook). It is
+    # treated as resolved when a new alert arrives for the service (app/alert_ingest.py).
+    stale_alert_hours: int = Field(default=3, ge=2, le=72)
 
     # ---------- Postmortem drafts (Milestone 4.4) ----------
     # Alerts carry a runbook path (e.g. docs/runbooks/incidentlens-service-down.md); the

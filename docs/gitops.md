@@ -161,7 +161,7 @@ Edit `deploy/helm/values/<service>.yaml` (or the chart) in a pull request. After
 
 ### Pause an app (drills, incidents)
 
-Self-heal undoes *every* manual change, including deliberate ones such as a chaos experiment or an emergency fix. To pause one app (here `orders`), pause **the root app first, then the app**:
+Self-heal undoes manual changes, including deliberate ones such as a chaos experiment or an emergency fix. To pause one app (here `orders`), pause **the root app first, then the app**:
 
 ```powershell
 kubectl --context kind-incidentlens -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/pause-sync.yaml
@@ -183,6 +183,14 @@ kubectl --context kind-incidentlens -n argocd get applications     # all Synced 
 (Don't resume with `kubectl apply -f deploy/argocd/apps/orders.yaml`: it drops the label that tells the root app it owns `orders`, leaving the root app **OutOfSync**. The sync above fixes that too.)
 
 Always resume when you're done: a paused app silently stops receiving deployments.
+
+**Self-heal has a blind spot: fields that were only *added* by hand.** Argo CD compares the live
+object, Git and its own last apply (a "three-way diff"). A field Git also has, but with another
+value (an image tag, `DATABASE_HOST`), is put back within seconds. A field that exists *only* in
+the cluster (e.g. an extra environment variable from `kubectl set env`) counts as someone else's:
+Argo CD leaves it and still shows **Synced**. Found in the 4.6 chaos drills
+([chaos.md](chaos.md#what-the-drills-found)). Remove such a field by hand, e.g.
+`kubectl ... set env deployment/payments CHAOS_LATENCY_MS-`.
 
 ## Security
 

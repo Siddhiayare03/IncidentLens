@@ -16,6 +16,35 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+
+  # ---------- incidentlens:pod_service:info (pod -> service) ----------
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_info{namespace="incidentlens", pod="orders-74476f9789-kfflf", created_by_kind="ReplicaSet", created_by_name="orders-74476f9789", service="monitoring-kube-state-metrics"}'
+        values: '1x3'
+      - series: 'kube_pod_info{namespace="incidentlens", pod="incident-manager-7958556b9c-xgpwc", created_by_kind="ReplicaSet", created_by_name="incident-manager-7958556b9c", service="monitoring-kube-state-metrics"}'
+        values: '1x3'
+      - series: 'kube_pod_info{namespace="incidentlens", pod="postgres-0", created_by_kind="StatefulSet", created_by_name="postgres", service="monitoring-kube-state-metrics"}'
+        values: '1x3'
+      - series: 'kube_pod_info{namespace="incidentlens", pod="postgres-provision-tt8pj", created_by_kind="Job", created_by_name="postgres-provision", service="monitoring-kube-state-metrics"}'
+        values: '1x3'
+      - series: 'kube_pod_info{namespace="incidentlens", pod="chaos-db-connection-hog-m8www", created_by_kind="Job", created_by_name="chaos-db-connection-hog", service="monitoring-kube-state-metrics"}'
+        values: '1x3'
+    promql_expr_test:
+      - expr: incidentlens:pod_service:info
+        eval_time: 2m
+        exp_samples:
+          - labels: 'incidentlens:pod_service:info{namespace="incidentlens", pod="orders-74476f9789-kfflf", service="orders"}'
+            value: 1
+          - labels: 'incidentlens:pod_service:info{namespace="incidentlens", pod="incident-manager-7958556b9c-xgpwc", service="incident-manager"}'
+            value: 1
+          - labels: 'incidentlens:pod_service:info{namespace="incidentlens", pod="postgres-0", service="postgres"}'
+            value: 1
+          # "provision" contains vowels, so it is not taken for a ReplicaSet hash.
+          - labels: 'incidentlens:pod_service:info{namespace="incidentlens", pod="postgres-provision-tt8pj", service="postgres-provision"}'
+            value: 1
+          - labels: 'incidentlens:pod_service:info{namespace="incidentlens", pod="chaos-db-connection-hog-m8www", service="chaos-db-connection-hog"}'
+            value: 1
   # ---------- IncidentLensServiceDown ----------
   - interval: 1m
     input_series:
@@ -149,6 +178,9 @@ tests:
   # ---------- IncidentLensImagePullFailure ----------
   - interval: 1m
     input_series:
+      # The pod's owner gives the service (rule incidentlens:pod_service:info).
+      - series: 'kube_pod_info{namespace="incidentlens", pod="orders-bad", created_by_kind="ReplicaSet", created_by_name="orders-74476f9789", service="monitoring-kube-state-metrics"}'
+        values: '1x5'
       # Kubernetes switches between these two reasons while it retries.
       - series: 'kube_pod_container_status_waiting_reason{namespace="incidentlens", pod="orders-bad", container="orders", reason="ErrImagePull", service="monitoring-kube-state-metrics"}'
         values: '1 0 1 0 1 0'
@@ -175,6 +207,8 @@ tests:
   # Init container (incident-manager's "migrations") can't pull: service comes from the pod name.
   - interval: 1m
     input_series:
+      - series: 'kube_pod_info{namespace="incidentlens", pod="incident-manager-767b94c466-72xqr", created_by_kind="ReplicaSet", created_by_name="incident-manager-767b94c466", service="monitoring-kube-state-metrics"}'
+        values: '1x5'
       - series: 'kube_pod_init_container_status_waiting_reason{namespace="incidentlens", pod="incident-manager-767b94c466-72xqr", container="migrations", reason="ImagePullBackOff", service="monitoring-kube-state-metrics"}'
         values: '1x5'
       # Meanwhile the app container only waits for the init container: must not alert by itself.
@@ -195,9 +229,51 @@ tests:
               description: "Pod incident-manager-767b94c466-72xqr has been unable to get its container image for 2 minutes (wrong image name or tag, or image not loaded into kind)."
               runbook: "docs/runbooks/incidentlens-image-pull-failure.md"
 
+  # ---------- IncidentLensRolloutStuck ----------
+  # orders: a new pod can't start (bad config) while the old one serves. payments: a normal,
+  # quick rollout (2 pods for 1 minute). inventory: steady.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_spec_replicas{namespace="incidentlens", deployment="orders", service="monitoring-kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_deployment_status_replicas{namespace="incidentlens", deployment="orders", service="monitoring-kube-state-metrics"}'
+        values: '1 2x9'
+      - series: 'kube_deployment_status_replicas_unavailable{namespace="incidentlens", deployment="orders", service="monitoring-kube-state-metrics"}'
+        values: '0 1x9'
+      - series: 'kube_deployment_spec_replicas{namespace="incidentlens", deployment="payments", service="monitoring-kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_deployment_status_replicas{namespace="incidentlens", deployment="payments", service="monitoring-kube-state-metrics"}'
+        values: '1 2 1x8'
+      - series: 'kube_deployment_status_replicas_unavailable{namespace="incidentlens", deployment="payments", service="monitoring-kube-state-metrics"}'
+        values: '0 1 0x8'
+      - series: 'kube_deployment_spec_replicas{namespace="incidentlens", deployment="inventory", service="monitoring-kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_deployment_status_replicas{namespace="incidentlens", deployment="inventory", service="monitoring-kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_deployment_status_replicas_unavailable{namespace="incidentlens", deployment="inventory", service="monitoring-kube-state-metrics"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: IncidentLensRolloutStuck
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: IncidentLensRolloutStuck
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: incidentlens
+              deployment: orders
+              service: orders
+            exp_annotations:
+              summary: "orders: rollout is stuck"
+              description: "Deployment orders has been unable to finish a rollout for 5 minutes: a new pod isn't becoming ready while the old one keeps serving."
+              runbook: "docs/runbooks/incidentlens-rollout-stuck.md"
+
   # ---------- IncidentLensContainerRestarting ----------
   - interval: 1m
     input_series:
+      - series: 'kube_pod_info{namespace="incidentlens", pod="payments-1", created_by_kind="ReplicaSet", created_by_name="payments-59f5b6fdcf", service="monitoring-kube-state-metrics"}'
+        values: '1x25'
       - series: 'kube_pod_container_status_restarts_total{namespace="incidentlens", pod="payments-1", container="payments", service="monitoring-kube-state-metrics"}'
         values: '0x20 1 2 3 3 3'      # restarts at minutes 21, 22 and 23
     alert_rule_test:
@@ -221,6 +297,8 @@ tests:
   # ---------- IncidentLensOOMKilled ----------
   - interval: 1m
     input_series:
+      - series: 'kube_pod_info{namespace="incidentlens", pod="orders-1", created_by_kind="ReplicaSet", created_by_name="orders-74476f9789", service="monitoring-kube-state-metrics"}'
+        values: '1x25'
       - series: 'kube_pod_container_status_last_terminated_reason{namespace="incidentlens", pod="orders-1", container="orders", reason="OOMKilled", service="monitoring-kube-state-metrics"}'
         values: '0x10 1x15'           # killed for memory at minute 11
       - series: 'kube_pod_container_status_restarts_total{namespace="incidentlens", pod="orders-1", container="orders", service="monitoring-kube-state-metrics"}'
@@ -249,6 +327,10 @@ tests:
   # ---------- IncidentLensMemoryNearLimit ----------
   - interval: 1m
     input_series:
+      - series: 'kube_pod_info{namespace="incidentlens", pod="orders-1", created_by_kind="ReplicaSet", created_by_name="orders-74476f9789", service="monitoring-kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_pod_info{namespace="incidentlens", pod="inventory-1", created_by_kind="ReplicaSet", created_by_name="inventory-6c74974dc", service="monitoring-kube-state-metrics"}'
+        values: '1x10'
       - series: 'container_memory_working_set_bytes{namespace="incidentlens", pod="orders-1", container="orders", service="monitoring-kube-prometheus-kubelet"}'
         values: '127506842x10'        # 95% of 128 MiB
       - series: 'kube_pod_container_resource_limits{namespace="incidentlens", pod="orders-1", container="orders", resource="memory", unit="byte", service="monitoring-kube-state-metrics"}'
@@ -278,6 +360,8 @@ tests:
   # ---------- IncidentLensCPUThrottling ----------
   - interval: 1m
     input_series:
+      - series: 'kube_pod_info{namespace="incidentlens", pod="orders-1", created_by_kind="ReplicaSet", created_by_name="orders-74476f9789", service="monitoring-kube-state-metrics"}'
+        values: '1x20'
       - series: 'container_cpu_cfs_throttled_periods_total{namespace="incidentlens", pod="orders-1", container="orders", service="monitoring-kube-prometheus-kubelet"}'
         values: '0+30x20'             # 30 of every 50 periods throttled = 60%
       - series: 'container_cpu_cfs_periods_total{namespace="incidentlens", pod="orders-1", container="orders", service="monitoring-kube-prometheus-kubelet"}'
@@ -298,6 +382,30 @@ tests:
             exp_annotations:
               summary: "orders is CPU-throttled 60% of the time"
               description: "Container orders in pod orders-1 wanted more CPU than its limit in more than half of the time periods for 10 minutes. Requests get slower."
+              runbook: "docs/runbooks/incidentlens-cpu-throttling.md"
+
+  # A sidecar's container name is not the service (found in the 4.6 drills: service="exporter").
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_info{namespace="incidentlens", pod="postgres-0", created_by_kind="StatefulSet", created_by_name="postgres", service="monitoring-kube-state-metrics"}'
+        values: '1x20'
+      - series: 'container_cpu_cfs_throttled_periods_total{namespace="incidentlens", pod="postgres-0", container="exporter", service="monitoring-kube-prometheus-kubelet"}'
+        values: '0+30x20'
+      - series: 'container_cpu_cfs_periods_total{namespace="incidentlens", pod="postgres-0", container="exporter", service="monitoring-kube-prometheus-kubelet"}'
+        values: '0+50x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: IncidentLensCPUThrottling
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: incidentlens
+              pod: postgres-0
+              container: exporter
+              service: postgres
+            exp_annotations:
+              summary: "postgres is CPU-throttled 60% of the time"
+              description: "Container exporter in pod postgres-0 wanted more CPU than its limit in more than half of the time periods for 10 minutes. Requests get slower."
               runbook: "docs/runbooks/incidentlens-cpu-throttling.md"
 
   # ---------- IncidentLensIncidentWebhookFailing ----------

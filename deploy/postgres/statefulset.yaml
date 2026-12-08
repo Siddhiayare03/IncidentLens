@@ -49,6 +49,12 @@ spec:
         - name: postgres
           image: postgres:19.0-trixie   # keep in step with services/incident-manager/tests/conftest.py
           imagePullPolicy: IfNotPresent
+          # Keep 3 of the 100 connections for roles granted pg_use_reserved_connections (the metrics
+          # exporter, provision-job.yaml), on top of the 3 kept for superusers. Without this, a full
+          # database also locks out the exporter: the connection metrics vanish and no alert fires,
+          # exactly when it matters (found in the 4.6 connection-exhaustion drill, docs/chaos.md).
+          # Changing it restarts Postgres (a server setting).
+          args: ["-c", "reserved_connections=3"]
           ports:
             - name: postgres
               containerPort: 5432
@@ -132,7 +138,9 @@ spec:
               cpu: 10m
               memory: 32Mi
             limits:
-              cpu: 100m
+              # 100m throttled it 55-58 % of the time after a cluster start (it even opened an
+              # incident, "exporter is CPU-throttled", on 2026-12-08); 200m leaves room for that.
+              cpu: 200m
               memory: 64Mi
           securityContext:
             allowPrivilegeEscalation: false

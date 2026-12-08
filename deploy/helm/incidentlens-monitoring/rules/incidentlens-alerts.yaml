@@ -6,12 +6,35 @@
 #
 # Every alert keeps the labels `namespace` and `service`, so Alertmanager (and later the
 # incident webhook) knows which service is affected. Kubernetes metrics from
-# kube-state-metrics / cAdvisor carry service="<the exporter>", so those rules aggregate
-# by container or deployment and copy that name into `service` with label_replace.
+# kube-state-metrics / cAdvisor carry service="<the exporter>", so those rules take the
+# service from the deployment name, or from the pod's owner (incidentlens:pod_service:info).
 #
 # Severity:  critical = act now (users are affected)   warning = look today
 
 groups:
+  # ---------- Which service does a pod belong to? ----------
+  - name: incidentlens.pods
+    rules:
+      # One series per pod, value 1, with the label `service` = the workload that owns it:
+      #   orders-74476f9789-kfflf (ReplicaSet orders-74476f9789) -> orders
+      #   postgres-0 (StatefulSet postgres)                       -> postgres
+      #   chaos-db-connection-hog-m8www (Job)                     -> chaos-db-connection-hog
+      # The container name is NOT the service: postgres-0 runs "postgres" and "exporter", and
+      # init containers have their own names ("migrations"). Found in the 4.6 chaos drills.
+      # A ReplicaSet's name is "<deployment>-<hash>"; the hash uses only these characters (no
+      # vowels), so a word such as "provision" is never mistaken for one.
+      - record: incidentlens:pod_service:info
+        expr: |
+          max by (namespace, pod, service) (
+            label_replace(
+              label_replace(
+                kube_pod_info{namespace="incidentlens", created_by_name!=""},
+                "service", "$1", "created_by_name", "(.+)"
+              ),
+              "service", "$1", "created_by_name", "(.+)-[bcdfghjklmnpqrstvwxz2456789]{6,10}"
+            )
+          )
+
   # ---------- Symptoms users feel ----------
   - name: incidentlens.availability
     rules:
@@ -85,26 +108,20 @@ groups:
       - alert: IncidentLensImagePullFailure
         # The reason flips between ErrImagePull and ImagePullBackOff; max by (...) without
         # `reason` keeps ONE steady series, so the 2-minute `for` timer isn't reset by each flip.
-        # Two halves joined by `or`:
-        #   1. app containers: the service is the container name;
-        #   2. init containers (e.g. incident-manager's "migrations"): the image is pulled by the
-        #      init container first, and the app container only waits in PodInitializing. The
-        #      init container's name isn't the service, so it comes from the pod name instead:
-        #      incident-manager-767b94c466-72xqr -> incident-manager.
+        # Two halves joined by `or`: app containers, and init containers (e.g. incident-manager's
+        # "migrations"): the image is pulled by the init container first, and the app container
+        # only waits in PodInitializing. The service comes from the pod's owner in both.
         expr: |
-          label_replace(
+          (
             max by (namespace, pod, container) (
               kube_pod_container_status_waiting_reason{namespace="incidentlens", reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName"}
-            ) == 1,
-            "service", "$1", "container", "(.*)"
-          )
-          or
-          label_replace(
+            ) == 1
+            or
             max by (namespace, pod, container) (
               kube_pod_init_container_status_waiting_reason{namespace="incidentlens", reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName"}
-            ) == 1,
-            "service", "$1", "pod", "(.+)-[a-z0-9]+-[a-z0-9]+"
+            ) == 1
           )
+          * on (namespace, pod) group_left (service) incidentlens:pod_service:info
         for: 2m
         labels:
           severity: critical
@@ -113,14 +130,39 @@ groups:
           description: "Pod {{ $labels.pod }} has been unable to get its container image for 2 minutes (wrong image name or tag, or image not loaded into kind)."
           runbook: "docs/runbooks/incidentlens-image-pull-failure.md"
 
-      - alert: IncidentLensContainerRestarting
+      - alert: IncidentLensRolloutStuck
+        # A rollout that can't finish: the Deployment runs MORE pods than wanted (old + new side
+        # by side) and some are unavailable. A healthy rollout takes seconds. Users are usually
+        # fine (the old pod keeps serving), but the next restart can leave NO working pod.
+        # Catches bad configuration, a crash-looping new version or a failing migration (init
+        # container), none of which the other alerts saw in the 4.6 bad-config drill.
         expr: |
           label_replace(
+            (
+              max by (namespace, deployment) (kube_deployment_status_replicas{namespace="incidentlens"})
+              >
+              max by (namespace, deployment) (kube_deployment_spec_replicas{namespace="incidentlens"})
+            )
+            and on (namespace, deployment)
+            max by (namespace, deployment) (kube_deployment_status_replicas_unavailable{namespace="incidentlens"}) > 0,
+            "service", "$1", "deployment", "(.*)"
+          )
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: rollout is stuck"
+          description: "Deployment {{ $labels.deployment }} has been unable to finish a rollout for 5 minutes: a new pod isn't becoming ready while the old one keeps serving."
+          runbook: "docs/runbooks/incidentlens-rollout-stuck.md"
+
+      - alert: IncidentLensContainerRestarting
+        expr: |
+          (
             max by (namespace, pod, container) (
               increase(kube_pod_container_status_restarts_total{namespace="incidentlens"}[15m])
-            ) > 2,
-            "service", "$1", "container", "(.*)"
+            ) > 2
           )
+          * on (namespace, pod) group_left (service) incidentlens:pod_service:info
         labels:
           severity: warning
         annotations:
@@ -131,16 +173,16 @@ groups:
       - alert: IncidentLensOOMKilled
         # The last exit was "out of memory" AND the container restarted in the last 10 minutes.
         expr: |
-          label_replace(
+          (
             max by (namespace, pod, container) (
               kube_pod_container_status_last_terminated_reason{namespace="incidentlens", reason="OOMKilled"}
             ) == 1
             and on (namespace, pod, container)
             max by (namespace, pod, container) (
               increase(kube_pod_container_status_restarts_total{namespace="incidentlens"}[10m])
-            ) > 0,
-            "service", "$1", "container", "(.*)"
+            ) > 0
           )
+          * on (namespace, pod) group_left (service) incidentlens:pod_service:info
         labels:
           severity: warning
         annotations:
@@ -150,13 +192,13 @@ groups:
 
       - alert: IncidentLensMemoryNearLimit
         expr: |
-          label_replace(
+          (
             max by (namespace, pod, container) (container_memory_working_set_bytes{namespace="incidentlens", container!=""})
             /
             max by (namespace, pod, container) (kube_pod_container_resource_limits{namespace="incidentlens", resource="memory"})
-            > 0.9,
-            "service", "$1", "container", "(.*)"
+            > 0.9
           )
+          * on (namespace, pod) group_left (service) incidentlens:pod_service:info
         for: 5m
         labels:
           severity: warning
@@ -167,13 +209,13 @@ groups:
 
       - alert: IncidentLensCPUThrottling
         expr: |
-          label_replace(
+          (
             sum by (namespace, pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="incidentlens", container!=""}[5m]))
             /
             sum by (namespace, pod, container) (rate(container_cpu_cfs_periods_total{namespace="incidentlens", container!=""}[5m]))
-            > 0.5,
-            "service", "$1", "container", "(.*)"
+            > 0.5
           )
+          * on (namespace, pod) group_left (service) incidentlens:pod_service:info
         for: 10m
         labels:
           severity: warning
