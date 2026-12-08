@@ -44,12 +44,14 @@ IncidentLens/
 │   ├── gitops.md             Argo CD: deploy, roll back, pause, troubleshoot
 │   ├── slo.md                SLIs, SLOs, error budgets, burn-rate alerts
 │   ├── incident-manager.md   Incident API, lifecycle, webhook, postmortem drafts, data model
-│   └── database.md           PostgreSQL: passwords, orders database, metrics, psql, backups
+│   ├── database.md           PostgreSQL: passwords, orders database, metrics, psql, backups
+│   └── chaos.md              Chaos scenarios: safety rules, chaos switches, how to run a drill, results
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
 │   ├── argocd/               Argo CD settings, AppProject, root app, apps/ (services, postgres, monitoring, traffic)
 │   ├── postgres/             PostgreSQL StatefulSet (+ metrics exporter), Service, first-start script, provisioning Job, NetworkPolicy
 │   ├── traffic/              Synthetic traffic generator (keeps the SLIs measurable)
+│   ├── chaos/                Chaos scenario resources (database connection hog Job), applied only during drills
 │   ├── helm/
 │   │   ├── incidentlens-service/     Shared Helm chart (Deployment, Service, ServiceMonitor)
 │   │   ├── incidentlens-monitoring/  Grafana dashboards, alert rules and SLO rules (with promtool tests)
@@ -61,7 +63,8 @@ IncidentLens/
 │       ├── alloy-values.yaml                  Our settings for Alloy (log + trace collector)
 │       └── tempo-values.yaml                  Our settings for Tempo (trace storage)
 ├── scripts/
-│   └── generate-traffic.ps1  Sends test traffic to the services
+│   ├── generate-traffic.ps1  Sends test traffic to the services
+│   └── chaos/chaos.ps1       Starts, stops and reports a chaos scenario on the local cluster
 └── services/
     ├── orders/
     │   ├── app/              Application code
@@ -81,7 +84,7 @@ IncidentLens/
     │   ├── requirements.txt      Runtime dependencies
     │   ├── requirements-dev.txt  Runtime + test dependencies
     │   └── pyproject.toml    pytest configuration
-    ├── payments/             Same layout
+    ├── payments/             Same layout, plus chaos switches for drills (app/chaos.py)
     ├── inventory/            Same layout
     └── incident-manager/     Same layout, plus PostgreSQL access (db.py, db_models.py),
                               Alembic migrations (migrations/) and business rules (incidents.py)
@@ -334,6 +337,6 @@ Settings are checked when the service starts: an invalid value stops the service
 1. Local Application Foundation ✅
 2. Kubernetes and Observability ✅
 3. CI/CD and GitOps ✅ (CI, image publishing, GitOps with Argo CD, Discord notifications)
-4. **SRE and Incident Management** (current: SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅, orders on PostgreSQL ✅; chaos scenarios next)
+4. **SRE and Incident Management** (current: SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅, orders on PostgreSQL ✅; chaos scenarios in progress: [docs/chaos.md](docs/chaos.md))
 5. AI Investigation Engine
 6. Evaluation and Controlled Remediation

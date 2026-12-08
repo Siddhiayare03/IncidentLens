@@ -97,7 +97,7 @@ service:slo_latency_burn_rate:1h                      # how fast the latency bud
 
 ## Try it: starve a service of CPU
 
-Our services can't return 5xx on demand yet (a fault-injection switch comes in Milestone 4.6), and a service that is completely down records nothing. A realistic failure that needs no code change is **CPU starvation**: shrink the CPU of the *running* payments pod. Requests get slower and the **latency** budget burns. It only touches the local cluster and is undone with one command.
+Since Milestone 4.6 payments can also return 5xx on demand (`CHAOS_ERROR_RATE`, scenario `errors` in [chaos.md](chaos.md)); a service that is completely down records nothing. A realistic failure that needs no code change is **CPU starvation**: shrink the CPU of the *running* payments pod. Requests get slower and the **latency** budget burns. It only touches the local cluster and is undone with one command.
 
 Kubernetes (v1.35+) can **resize a running pod in place**, without restarting it. Argo CD watches the Deployment, not single pods, so no pause is needed.
 

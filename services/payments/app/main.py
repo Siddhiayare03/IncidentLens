@@ -4,9 +4,13 @@ Run locally (from services/payments):
     uvicorn app.main:app --port 8002 --reload
 """
 
-from fastapi import FastAPI, Response
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from app.chaos import BackgroundFaults, ChaosConfig, log_active_faults, request_faults
 from app.config import get_settings
 from app.logging_config import setup_logging
 from app.middleware import RequestMiddleware
@@ -19,12 +23,33 @@ settings = get_settings()
 setup_logging(settings.log_level, settings.log_format, settings.service_name)
 configure_tracing(settings)
 
+# Chaos switches (docs/chaos.md). All off unless a CHAOS_* variable is set.
+chaos_config = ChaosConfig(
+    latency_ms=settings.chaos_latency_ms,
+    error_rate=settings.chaos_error_rate,
+    memory_leak_mb_per_min=settings.chaos_memory_leak_mb_per_min,
+    cpu_burn=settings.chaos_cpu_burn,
+)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Start the background chaos faults (if any) with the app; stop them at shutdown."""
+    log_active_faults(chaos_config)
+    faults = BackgroundFaults(chaos_config)
+    faults.start()
+    yield
+    faults.stop()
+
+
 app = FastAPI(
     title="IncidentLens Payments Service",
     version=settings.service_version,
+    lifespan=lifespan,
 )
 app.add_middleware(RequestMiddleware)
-app.include_router(router)
+# Chaos request faults apply to the business routes only (not /health, /ready, /metrics).
+app.include_router(router, dependencies=[Depends(request_faults(chaos_config))])
 instrument_app(app)
 
 

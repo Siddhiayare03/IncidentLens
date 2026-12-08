@@ -1,0 +1,81 @@
+# CHAOS SCENARIO 4: database connection exhaustion. Guide: docs/chaos.md.
+#
+# NOT managed by Argo CD (it is outside deploy/argocd/apps): scripts/chaos/chaos.ps1 applies it
+# for a drill and deletes it afterwards. It deletes itself after 20 minutes in any case.
+#
+# What it does: pgbench (shipped with the postgres image) opens HOG_CONNECTIONS connections as
+# the "orders" role and keeps every one of them busy (SELECT pg_sleep(5) in a loop), like a
+# buggy worker that never returns its connections. PostgreSQL allows 100 in total (3 kept for
+# superusers), so 85 leaves almost nothing for orders and incident-manager.
+# Expected alert: IncidentLensPostgresConnectionsHigh (> 80 % for 5 minutes).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: chaos-db-connection-hog
+  labels:
+    app.kubernetes.io/name: chaos-db-connection-hog
+    app.kubernetes.io/part-of: incidentlens
+    incidentlens.io/chaos: "true"
+spec:
+  backoffLimit: 0                # a failed hog is reported, not retried
+  activeDeadlineSeconds: 1200    # stops after 20 minutes even if nobody cleans up
+  ttlSecondsAfterFinished: 600   # and the finished Job is removed 10 minutes later
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: chaos-db-connection-hog   # allowed in by deploy/postgres/networkpolicy.yaml
+        app.kubernetes.io/part-of: incidentlens
+        incidentlens.io/chaos: "true"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hog
+          image: postgres:19.0-trixie   # for pgbench; same image as the database
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HOG_CONNECTIONS
+              value: "85"
+            - name: PGHOST
+              value: postgres.incidentlens.svc
+            - name: PGUSER
+              value: orders
+            - name: PGDATABASE
+              value: orders
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: orders-db-credentials
+                  key: password
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              echo 'SELECT pg_sleep(5);' > /tmp/hold.sql
+              echo "chaos: holding $HOG_CONNECTIONS connections as role $PGUSER for up to 18 minutes"
+              # -n: no pgbench tables needed; -c: connections; -j: threads; -T: seconds.
+              exec pgbench -n -c "$HOG_CONNECTIONS" -j 4 -T 1080 -f /tmp/hold.sql
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Mi
