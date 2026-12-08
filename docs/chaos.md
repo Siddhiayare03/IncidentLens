@@ -175,9 +175,9 @@ Every IncidentLens alert was recorded about 20 seconds after it fired (Alertmana
 | 1 | `oom` (30 MB/min) | First OOM kill at 2m52s. **`OOMKilled` 3m31s**, `ContainerRestarting` 6m31s | New pod at once; alerts clear within ~10 min |
 | 2 | `bad-image` | **`ImagePullFailure` 2m47s** (recorded 3m07s) | Bad pod gone within seconds; alert cleared at 4m17s |
 | 3 | `cpu` | **`CPUThrottling` 10m31s**. Throttled in 100 % of CPU periods; requests 64 ms instead of ~1 ms (below the 500 ms latency alert) | New pod at once |
-| 4 | `db-connections` | `PostgresConnectionsHigh` pending at 41 s (89 % used). **At 100 % it never fired: monitoring went blind** (finding 2) | Connections back to 4 at once; a waiting pod started within seconds |
+| 4 | `db-connections` | `PostgresConnectionsHigh` pending at 41 s (89 % used). **At 100 % it never fired: monitoring went blind** (finding 2). After the fix: fired at 5m39s | Connections back to 4 at once; a waiting pod started within seconds |
 | 5 | `latency` (800 ms) | **`LatencyBudgetFastBurn` 3m51s**, `HighLatency` 6m28s, `LatencyBudgetSlowBurn` 17m51s | Alerts cleared ~5 min after Stop (5-minute windows) |
-| 6 | `bad-config` (`DATABASE_HOST` typo) | **No IncidentLens alert in 16 minutes** (finding 3). Only kube-prometheus-stack's `TargetDown` (10 min), `KubePodNotReady` (15 min), `KubeDeploymentRolloutStuck` (pending, ~25 min) | Old pod served throughout; the stuck pod was removed at once |
+| 6 | `bad-config` (`DATABASE_HOST` typo) | **No IncidentLens alert in 16 minutes** (finding 3). Only kube-prometheus-stack's `TargetDown` (10 min), `KubePodNotReady` (15 min), `KubeDeploymentRolloutStuck` (pending, ~25 min). After the fix: `RolloutStuck` at 5m43s | Old pod served throughout; the stuck pod was removed at once |
 | + | `errors` (50 %) | **`HighErrorRate` 6m11s**, `AvailabilityBudgetFastBurn` 9m34s, `AvailabilityBudgetSlowBurn` ~20 min. Incident raised to sev1 | Alerts cleared ~5 min after Stop |
 
 How to read it:
@@ -229,6 +229,20 @@ How to read it:
 The runner script itself had four bugs that only a real run showed (a one-item list splatted
 letter by letter, `rollout status` checked before Argo CD had acted, the added-field issue
 above, and a scenario without settings crashing the check); all are fixed.
+
+### Re-run after the fixes (2026-12-08, evening)
+
+The two drills that had found gaps were run again on the fixed version (incident-manager 0.7.0,
+the new rules, `reserved_connections=3`):
+
+| Scenario | Before the fixes | After the fixes |
+|---|---|---|
+| `db-connections`, filled to 100 % (85 + extra one-connection pgbench runs in the hog pod) | Exporter locked out, metrics gone, no alert | Exporter kept reporting (`pg_up` 1, 95 sessions). **`PostgresConnectionsHigh` fired at 5m39s** with `service="postgres"`, recorded 5m59s, incident auto-resolved ~1 min after Stop |
+| `bad-config` | No IncidentLens alert in 16 min | **`RolloutStuck` fired at 5m43s** with `service="orders"`, recorded 6m13s |
+
+incident-manager recorded the database alert even with every normal connection slot taken: its
+pool already held open connections. The pod-to-service mapping was checked as well: every pod
+maps to its workload (`postgres-0` → `postgres`, `orders-…` → `orders`).
 
 **Back-to-back drills on one service overlap:** a slow-burn alert of the previous drill can
 fire during the next one (the `cpu` report lists the `errors` drill's slow burn). `Report`
