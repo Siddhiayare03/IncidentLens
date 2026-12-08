@@ -1,0 +1,4 @@
+[tool.pytest.ini_options]
+# Lets tests import locustfile.py when pytest is run from this folder.
+pythonpath = ["."]
+testpaths = ["tests"]

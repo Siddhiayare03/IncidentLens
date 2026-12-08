@@ -153,6 +153,17 @@ What we agreed to do, by budget remaining (either SLO, any service):
 
 This is how SLOs change decisions: the budget, not opinions, says when to slow down.
 
+**Planned tests are the exception.** Budget spent by a deliberate test in this lab (a
+[chaos drill](chaos.md) or a [load test](load-testing.md)) is written down with the test's
+results, but doesn't trigger the freeze: the "incident" was the test itself. Example: the
+2026-12-08 step load test took orders' latency budget to −1,470 %; it recovers when those
+requests leave the 7-day window (2026-12-15). In a real company these tests would run against a
+staging copy, so they wouldn't touch production's budget at all.
+
+**Capacity** (measured in [load-testing.md](load-testing.md), 1 pod, CPU limit 250m): orders
+handles ~13 requests/s within the latency SLO, payments and inventory ~50 requests/s. Overload
+shows up as slowness, not errors, so the latency SLO is the one that catches it.
+
 ## Install
 
 Everything is part of the `incidentlens-monitoring` chart and the `traffic` app, deployed by Argo CD from Git ([gitops.md](gitops.md)). The 8-day retention and the Prometheus volume are in `deploy/monitoring/kube-prometheus-stack-values.yaml` (monitoring stack, installed with Helm: [observability.md](observability.md)).

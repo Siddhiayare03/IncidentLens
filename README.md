@@ -6,8 +6,8 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
-> **Current status: Phase 4, SRE and incident management (in progress).**
-> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and every alert also opens (or joins) an incident in the incident-manager service, which deduplicates, classifies severity, auto-resolves and measures MTTD/MTTA/MTTR. Orders and incidents are stored in PostgreSQL, whose own health is monitored too. Every alert links to a step-by-step runbook, and incident-manager drafts the postmortem from the incident's record. Chaos tests and AI come next.
+> **Current status: Phase 4, SRE and incident management, complete. Next: Phase 5, the AI investigation engine.**
+> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and every alert also opens (or joins) an incident in the incident-manager service, which deduplicates, classifies severity, auto-resolves and measures MTTD/MTTA/MTTR. Orders and incidents are stored in PostgreSQL, whose own health is monitored too. Every alert links to a step-by-step runbook, and incident-manager drafts the postmortem from the incident's record. Six chaos scenarios have been run and measured, and a Locust load test measured each service's capacity. The AI investigation engine comes next.
 
 ## Services
 
@@ -28,7 +28,9 @@ See [docs/architecture.md](docs/architecture.md) for how the services are design
 IncidentLens/
 ├── README.md                 This file
 ├── CLAUDE.md                 Project instructions for Claude Code
-├── .github/workflows/ci.yaml CI: tests, Helm, alert-rule and Alertmanager checks, Docker builds, deploy
+├── .github/workflows/
+│   ├── ci.yaml               CI: tests, Helm, alert-rule and Alertmanager checks, Docker builds, deploy
+│   └── image-tags.yaml       Checks that every image tag in deploy/helm/values/ exists in GHCR
 ├── docs/
 │   ├── architecture.md       Architecture notes
 │   ├── kubernetes.md         Step-by-step local Kubernetes guide
@@ -45,13 +47,15 @@ IncidentLens/
 │   ├── slo.md                SLIs, SLOs, error budgets, burn-rate alerts
 │   ├── incident-manager.md   Incident API, lifecycle, webhook, postmortem drafts, data model
 │   ├── database.md           PostgreSQL: passwords, orders database, metrics, psql, backups
-│   └── chaos.md              Chaos scenarios: safety rules, chaos switches, how to run a drill, results
+│   ├── chaos.md              Chaos scenarios: safety rules, chaos switches, how to run a drill, results
+│   └── load-testing.md       Locust load tests: how to run, measured capacity per service
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
 │   ├── argocd/               Argo CD settings, AppProject, root app, apps/ (services, postgres, monitoring, traffic)
 │   ├── postgres/             PostgreSQL StatefulSet (+ metrics exporter), Service, first-start script, provisioning Job, NetworkPolicy
 │   ├── traffic/              Synthetic traffic generator (keeps the SLIs measurable)
 │   ├── chaos/                Chaos scenario resources (database connection hog Job), applied only during drills
+│   ├── loadtest/             Locust Job, applied only during load tests
 │   ├── helm/
 │   │   ├── incidentlens-service/     Shared Helm chart (Deployment, Service, ServiceMonitor)
 │   │   ├── incidentlens-monitoring/  Grafana dashboards, alert rules and SLO rules (with promtool tests)
@@ -64,7 +68,10 @@ IncidentLens/
 │       └── tempo-values.yaml                  Our settings for Tempo (trace storage)
 ├── scripts/
 │   ├── generate-traffic.ps1  Sends test traffic to the services
-│   └── chaos/chaos.ps1       Starts, stops and reports a chaos scenario on the local cluster
+│   ├── chaos/chaos.ps1       Starts, stops and reports a chaos scenario on the local cluster
+│   ├── loadtest/loadtest.ps1 Runs a Locust load test in the cluster and prints a capacity table
+│   └── ci/check-image-tags.sh  Used by CI: do the image tags in deploy/helm/values/ exist?
+├── loadtest/                 Locust test (locustfile.py), its pytest tests and requirements
 └── services/
     ├── orders/
     │   ├── app/              Application code
@@ -337,6 +344,6 @@ Settings are checked when the service starts: an invalid value stops the service
 1. Local Application Foundation ✅
 2. Kubernetes and Observability ✅
 3. CI/CD and GitOps ✅ (CI, image publishing, GitOps with Argo CD, Discord notifications)
-4. **SRE and Incident Management** (current: SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅, orders on PostgreSQL ✅; chaos scenarios run and measured ✅: [docs/chaos.md](docs/chaos.md); Locust load tests next)
+4. SRE and Incident Management ✅ ( SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅, orders on PostgreSQL ✅; chaos scenarios run and measured ✅: [docs/chaos.md](docs/chaos.md); load tests and capacity ✅: [docs/load-testing.md](docs/load-testing.md))
 5. AI Investigation Engine
 6. Evaluation and Controlled Remediation
