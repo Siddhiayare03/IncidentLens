@@ -2,7 +2,8 @@
 
 For each FIRING alert:
   1. Already seen (same fingerprint and start time)?    -> duplicate: only note we saw it again.
-  2. An active incident for the same service?             -> attach the alert to it (correlation).
+  2. An active incident for the same service?             -> attach the alert to it (correlation),
+     unless all its firing alerts are STALE (see below): then it is resolved first.
   3. That service's incident resolved within the reopen window?  -> reopen it (flapping).
   4. Otherwise                                            -> open a new incident.
   The alert is classified (app/classification.py); if it is worse than the incident's
@@ -14,6 +15,14 @@ For each RESOLVED alert:
 
 Alertmanager re-sends notifications (repeat_interval) and retries failures, so processing
 is idempotent: the same notification twice changes nothing.
+
+Stale alerts: Alertmanager re-sends a firing alert every repeat_interval (1 hour for this
+webhook). An alert not heard from for much longer (STALE_ALERT_HOURS, default 3) lost its
+"resolved" notification, e.g. because the cluster was shut down while it fired (Alertmanager
+doesn't keep that state). Found in the 4.6 chaos drills: such an incident stayed open for a
+day and swallowed an unrelated new alert. When a new alert arrives for the service, stale
+alerts are marked resolved (at their last notification) and the incident is auto-resolved
+if nothing else is firing, so the new alert gets an incident of its own.
 
 Two webhooks for the same service can arrive at the same moment. The database allows only
 one active incident per service (unique index on dedup_key), so the second insert fails;
@@ -77,6 +86,26 @@ def _recently_resolved(session: Session, service: str, since: datetime) -> Incid
     )
 
 
+def _expire_stale_alerts(session: Session, incident: Incident, settings: Settings, at: datetime) -> None:
+    """Resolve the incident's firing alerts that Alertmanager stopped re-sending long ago."""
+    limit = at - timedelta(hours=settings.stale_alert_hours)
+    stale = [a for a in incident.alerts if a.status == "firing" and a.last_seen_at < limit]
+    for old in stale:
+        old.status = "resolved"
+        old.ends_at = old.last_seen_at
+        hours = round((at - old.last_seen_at).total_seconds() / 3600, 1)
+        incidents.add_event(
+            incident, "alert_resolved",
+            f"{old.alertname} presumed resolved: no notification from Alertmanager for {hours} h "
+            f"(firing alerts are re-sent every hour; its resolve was probably lost)",
+            ACTOR, at,
+        )
+    if stale and all(a.status == "resolved" for a in incident.alerts):
+        incidents.change_status(session, incident, "resolved", ACTOR, at,
+                                message="Auto-resolved: its alerts went stale",
+                                resolved_at=max(a.ends_at for a in incident.alerts))
+
+
 def _firing(session: Session, alert: AlertmanagerAlert, settings: Settings,
             at: datetime) -> WebhookResult:
     alertname = alert.labels["alertname"]
@@ -91,6 +120,11 @@ def _firing(session: Session, alert: AlertmanagerAlert, settings: Settings,
     summary = alert.annotations.get("summary") or alertname
 
     incident = _active_incident(session, service)
+    if incident is not None:
+        _expire_stale_alerts(session, incident, settings, at)
+        if incident.status not in ACTIVE_STATUSES:
+            incident = None
+            session.flush()  # free the "one active incident per service" slot first
     action = "attached"
     if incident is None:
         window = timedelta(minutes=settings.reopen_window_minutes)

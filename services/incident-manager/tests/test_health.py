@@ -2,7 +2,7 @@ def test_health_returns_ok(client):
     response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "service": "incident-manager", "version": "0.6.0"}
+    assert response.json() == {"status": "ok", "service": "incident-manager", "version": "0.7.0"}
 
 
 def test_ready_returns_ready_when_database_answers(client):

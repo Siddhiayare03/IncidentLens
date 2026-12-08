@@ -9,12 +9,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from prometheus_client import REGISTRY
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import sessionmaker
 
 from app import alert_ingest
 from app.config import get_settings
-from app.db_models import Incident
+from app.db_models import Incident, IncidentAlert
 from app.models import AlertmanagerWebhook
 
 TOKEN = os.environ["WEBHOOK_TOKEN"]
@@ -401,3 +401,61 @@ def test_ids_in_results_are_real_incidents(client):
 
     uuid.UUID(result["incident_id"])
     assert client.get(f"/incidents/{result['incident_id']}").status_code == 200
+
+
+# ---------- Stale alerts (found in the 4.6 chaos drills) ----------
+
+def _age_alert(engine, fingerprint, hours):
+    """Pretend Alertmanager last sent this alert `hours` ago."""
+    with engine.begin() as conn:
+        conn.execute(
+            update(IncidentAlert).where(IncidentAlert.fingerprint == fingerprint)
+            .values(last_seen_at=datetime.now(timezone.utc) - timedelta(hours=hours))
+        )
+
+
+def test_stale_incident_is_resolved_and_a_new_alert_gets_its_own_incident(engine, client):
+    # Yesterday's alert: its "resolved" notification was lost (cluster shut down).
+    old_alert = alert("IncidentLensAvailabilityBudgetSlowBurn", service="orders", starts=ago(24 * 60))
+    old_id = send(client, old_alert).json()["results"][0]["incident_id"]
+    _age_alert(engine, old_alert["fingerprint"], hours=22)
+
+    [result] = send(client, alert("IncidentLensImagePullFailure", service="orders", starts=ago(3))).json()["results"]
+
+    assert result["action"] == "created"
+    assert result["incident_id"] != old_id
+    old = incident(client, old_id)
+    assert old["status"] == "resolved"
+    assert old["alerts"][0]["status"] == "resolved"
+    messages = [e["message"] for e in old["events"]]
+    assert any("presumed resolved: no notification from Alertmanager for 22.0 h" in m for m in messages)
+    assert "Auto-resolved: its alerts went stale" in messages
+    # Resolved when it was last heard of, not now: MTTR isn't stretched by the lost notification.
+    assert datetime.fromisoformat(old["resolved_at"]) < datetime.now(timezone.utc) - timedelta(hours=21)
+
+
+def test_recent_alert_is_not_stale_and_still_correlates(engine, client):
+    first = alert("IncidentLensHighErrorRate", service="orders", starts=ago(120))
+    iid = send(client, first).json()["results"][0]["incident_id"]
+    _age_alert(engine, first["fingerprint"], hours=1)   # re-sent an hour ago: normal
+
+    [result] = send(client, alert("IncidentLensHighLatency", service="orders", starts=ago(2))).json()["results"]
+
+    assert (result["action"], result["incident_id"]) == ("attached", iid)
+    assert incident(client, iid)["status"] == "open"
+
+
+def test_only_stale_alerts_expire_the_incident_stays_open_if_another_still_fires(engine, client):
+    stale = alert("IncidentLensHighErrorRate", service="orders", starts=ago(600))
+    fresh = alert("IncidentLensHighLatency", service="orders", starts=ago(30))
+    iid = send(client, stale, fresh).json()["results"][0]["incident_id"]
+    _age_alert(engine, stale["fingerprint"], hours=5)
+
+    [result] = send(client, alert("IncidentLensOOMKilled", service="orders", starts=ago(1))).json()["results"]
+
+    assert (result["action"], result["incident_id"]) == ("attached", iid)
+    body = incident(client, iid)
+    assert body["status"] == "open"
+    statuses = {a["alertname"]: a["status"] for a in body["alerts"]}
+    assert statuses == {"IncidentLensHighErrorRate": "resolved", "IncidentLensHighLatency": "firing",
+                        "IncidentLensOOMKilled": "firing"}

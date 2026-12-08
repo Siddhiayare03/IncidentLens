@@ -112,7 +112,8 @@ function Start-Scenario([string]$Name) {
 
     $t0 = Get-Utc
     if ($s.Env) {
-        $pairs = $s.Env.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }
+        # @( ) keeps it a list even with one setting; a lone string would be splatted letter by letter.
+        $pairs = @($s.Env.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })
         Invoke-Kubectl -n $Namespace set env "deployment/$($s.Deployment)" @pairs | Out-Null
         Write-Host "Fault injected: $($pairs -join ', ') on deployment/$($s.Deployment)"
     }
@@ -136,6 +137,23 @@ function Start-Scenario([string]$Name) {
     Write-Host "Stop with: ./scripts/chaos/chaos.ps1 -Scenario $Name -Action Stop"
 }
 
+function Wait-FaultRemoved($s) {
+    # `rollout status` alone isn't enough: right after resuming, the Deployment still holds the
+    # fault and its last rollout is complete, so it would report success at once.
+    $deadline = (Get-Date).AddMinutes(3)
+    while ($true) {
+        $container = (Invoke-Kubectl -n $Namespace get "deployment/$($s.Deployment)" -o json | ConvertFrom-Json).spec.template.spec.containers[0]
+        $still = @()
+        if ($s.Image -and $container.image -eq $s.Image) { $still += "image $($s.Image)" }
+        foreach ($entry in @(if ($s.Env) { $s.Env.GetEnumerator() })) {
+            if ($container.env | Where-Object { $_.name -eq $entry.Key -and $_.value -eq $entry.Value }) { $still += "$($entry.Key)=$($entry.Value)" }
+        }
+        if (-not $still) { return }
+        if ((Get-Date) -gt $deadline) { throw "Argo CD hasn't removed the fault after 3 minutes ($($still -join ', ')): check docs/chaos.md, Troubleshooting." }
+        Start-Sleep -Seconds 5
+    }
+}
+
 function Stop-Scenario([string]$Name) {
     $s = $Scenarios[$Name]
     if ($s.Job) {
@@ -143,10 +161,17 @@ function Stop-Scenario([string]$Name) {
         Write-Host 'Job deleted: its connections are closed.'
     }
     if ($s.App) {
+        # Argo CD's self-heal puts back fields that differ from Git (an image tag, DATABASE_HOST),
+        # but it does NOT remove a field that was only ADDED by hand: its three-way diff treats
+        # it as someone else's. The CHAOS_* variables are never in Git, so remove them ourselves.
+        $added = @($s.Env.Keys | Where-Object { $_ -like 'CHAOS_*' } | ForEach-Object { "$_-" })
+        if ($added.Count) {
+            Invoke-Kubectl -n $Namespace set env "deployment/$($s.Deployment)" @added | Out-Null
+            Write-Host "Removed $($added -join ', ' -replace '-$','') from deployment/$($s.Deployment)"
+        }
         Resume-Argo
-        Write-Host "Waiting for deployment/$($s.Deployment) to be back to normal..."
-        # Argo CD needs a few seconds to re-enable sync before the rollout starts.
-        Start-Sleep -Seconds 10
+        Write-Host "Waiting until deployment/$($s.Deployment) matches Git again..."
+        Wait-FaultRemoved $s
         Invoke-Kubectl -n $Namespace rollout status "deployment/$($s.Deployment)" --timeout=300s
     }
 
@@ -181,27 +206,38 @@ function Show-Report {
             catch { if ((Get-Date) -gt $deadline) { throw "incident-manager not reachable: $_" }; Start-Sleep 1 }
         }
 
-        $drill = $page.items | Where-Object {
-            ([datetime]$_.created_at).ToUniversalTime() -ge $t0 -and $services -contains $_.service
-        }
-        Write-Host "Drill '$($state.scenario)', T0 = $($t0.ToString('HH:mm:ss')) UTC: $(@($drill).Count) incident(s)"
-        foreach ($incident in $drill) {
-            if (([datetime]$incident.started_at).ToUniversalTime() -gt $t0) {
-                # The alert fired after the problem began: record the real start (T0).
+        # Every incident touched since T0. An alert can also join an incident that was already
+        # open (same service), so look at the alerts, not only at new incidents.
+        $touched = @($page.items | Where-Object {
+            ([datetime]$_.updated_at).ToUniversalTime() -ge $t0 -and $services -contains $_.service
+        })
+        $rows = foreach ($summary in $touched) {
+            $incident = Invoke-RestMethod "$api/$($summary.id)"
+            $created = ([datetime]$incident.created_at).ToUniversalTime()
+            if ($created -ge $t0 -and ([datetime]$incident.started_at).ToUniversalTime() -gt $t0) {
+                # Opened by the drill, and the alert fired after the problem began: record the
+                # real start (T0), so MTTD and MTTR are real. Older incidents are left alone.
                 $body = @{ started_at = $t0.ToString('o'); actor = 'chaos-runner' } | ConvertTo-Json
                 $incident = Invoke-RestMethod -Method Patch "$api/$($incident.id)" -ContentType 'application/json' -Body $body
             }
-            [pscustomobject]@{
-                Service     = $incident.service
-                Title       = $incident.title
-                Severity    = $incident.severity
-                Status      = $incident.status
-                'Detected'  = Format-Duration $t0 $incident.detected_at
-                'Recorded'  = Format-Duration $t0 $incident.created_at
-                'Resolved'  = Format-Duration $t0 $incident.resolved_at
-                Id          = $incident.id
+            foreach ($alert in @($incident.alerts | Where-Object { ([datetime]$_.starts_at).ToUniversalTime() -ge $t0 })) {
+                # When incident-manager received it: its first "alert_firing" event.
+                $received = $incident.events | Where-Object {
+                    $_.kind -eq 'alert_firing' -and $_.message -like "$($alert.alertname) *" -and ([datetime]$_.at).ToUniversalTime() -ge $t0
+                } | Select-Object -First 1
+                [pscustomobject]@{
+                    Alert      = $alert.alertname
+                    Service    = $incident.service
+                    'Fired'    = Format-Duration $t0 $alert.starts_at
+                    'Recorded' = Format-Duration $t0 $received.at
+                    'Cleared'  = Format-Duration $t0 $alert.ends_at
+                    Incident   = "$($incident.severity) $($incident.status)$(if ($created -lt $t0) { ' (older incident)' })"
+                    Id         = $incident.id
+                }
             }
         }
+        Write-Host "Drill '$($state.scenario)', T0 = $($t0.ToString('HH:mm:ss')) UTC: $(@($rows).Count) alert(s). Times are after T0."
+        $rows
     }
     finally {
         Stop-Job $forward; Remove-Job $forward

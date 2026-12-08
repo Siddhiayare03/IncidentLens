@@ -337,6 +337,6 @@ Settings are checked when the service starts: an invalid value stops the service
 1. Local Application Foundation ✅
 2. Kubernetes and Observability ✅
 3. CI/CD and GitOps ✅ (CI, image publishing, GitOps with Argo CD, Discord notifications)
-4. **SRE and Incident Management** (current: SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅, orders on PostgreSQL ✅; chaos scenarios in progress: [docs/chaos.md](docs/chaos.md))
+4. **SRE and Incident Management** (current: SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅, orders on PostgreSQL ✅; chaos scenarios run and measured ✅: [docs/chaos.md](docs/chaos.md); Locust load tests next)
 5. AI Investigation Engine
 6. Evaluation and Controlled Remediation

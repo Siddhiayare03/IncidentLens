@@ -6,13 +6,19 @@ First: acknowledge the incident ([README, step 2](README.md#how-to-respond-to-an
 
 ## Meaning
 
-Almost all database connections are taken. At 100%, PostgreSQL refuses new ones (`sorry, too many clients already`): that is **connection exhaustion**, chaos scenario 4.
+Almost all database connections are taken. When the slots for normal roles run out, PostgreSQL refuses new logins with `remaining connection slots are reserved for roles with the SUPERUSER attribute` (or `... with privileges of the "pg_use_reserved_connections" role`); at the very end, `sorry, too many clients already`. That is **connection exhaustion**, chaos scenario 4 ([chaos.md](../chaos.md)).
 
 Normal use is far below the limit. Each app pod keeps at most **10** connections (a pool of 5 plus 5 extra under load, `app/db.py`), and there is one orders pod and one incident-manager pod: about 20 at most. Something unusual is holding connections.
 
 ## Impact
 
-None yet. At 100%, requests that need a *new* connection fail: orders answers **503**, incident-manager becomes not ready. Pods that already hold pooled connections keep working for a while.
+None yet. At 100%, anything that needs a *new* connection fails. Measured in the 4.6 drill:
+the running orders and incident-manager pods **kept working** on their pooled connections, but a
+new orders pod (a restart or deploy) stayed in `Init`: its migration step couldn't log in. Under
+more load, requests that need an extra pooled connection fail: orders answers **503**.
+
+Monitoring keeps working at 100%: the exporter may use 3 reserved connections. (Before 4.6 it
+couldn't, and this alert vanished exactly when the database became full.)
 
 ## Triage
 

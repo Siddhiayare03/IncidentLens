@@ -125,7 +125,8 @@ Every IncidentLens alert goes to Discord **and** to `POST /webhooks/alertmanager
 ```
 FIRING alert
   ├─ seen before (same fingerprint + start time)?        → duplicate: nothing changes
-  ├─ an open/acknowledged incident for the same service?   → attached to it (correlation)
+  ├─ an open/acknowledged incident for the same service?   → attached to it (correlation),
+  │    after resolving its STALE alerts (not re-sent for 3 h; see below)
   ├─ that service's incident resolved < 30 min ago?        → reopened (flapping)
   └─ otherwise                                             → new incident (source = alertmanager)
   then: classify the alert; if it is worse than the incident, raise the incident's severity
@@ -142,6 +143,7 @@ RESOLVED alert
 | **Idempotent** | Alertmanager re-sends every hour while an alert fires, and retries failures. Seen alerts change nothing, so re-sends are harmless. |
 | **Reopen window (30 min, `REOPEN_WINDOW_MINUTES`)** | A problem that comes back right after recovery is the same incident ("flapping"), not a new one. After the window, or once closed, it's a new incident. |
 | **Auto-resolve, never auto-close** | Recovery is a fact the alerts know. Closing means "follow-up done" (postmortem), which only a human can say. |
+| **Stale alerts expire (3 h, `STALE_ALERT_HOURS`, since 0.7.0)** | Alertmanager re-sends a firing alert every hour. One not heard from for 3 hours lost its "resolved" notification, e.g. the cluster was shut down while it fired (Alertmanager keeps no state). When a new alert arrives for the service, such alerts are marked resolved at their last notification (`alert_resolved` event: "presumed resolved: no notification from Alertmanager for N h"), and the incident auto-resolves if nothing else fires. Found in the 4.6 chaos drills: a day-old incident had swallowed an unrelated new alert. |
 | **Manual incidents don't absorb alerts** | Only incidents opened by Alertmanager are matched (`dedup_key` is empty on manual ones). |
 | **Only IncidentLens alerts** | Built-in Kubernetes alerts are routed to `null`; they don't create incidents. |
 

@@ -133,9 +133,22 @@ Argo CD is resumed and puts the Deployment back as it is in Git; the script wait
 ./scripts/chaos/chaos.ps1 -Action Report
 ```
 
-It lists the incidents opened since T0 for the scenario's services and sets their `started_at`
-to T0 (actor `chaos-runner`): an alert fires minutes after the problem begins, so without this
-MTTD would always be 0. `Detected`, `Recorded` and `Resolved` are times after T0.
+It lists every alert of the scenario's services that started after T0, with three times after
+T0: **Fired** (the alert's start), **Recorded** (when incident-manager received it) and
+**Cleared**. An alert can join an incident that was already open for the same service: it is
+then marked "(older incident)". On incidents the drill opened, it sets `started_at` to T0
+(actor `chaos-runner`): an alert fires minutes after the problem begins, so without this MTTD
+would always be 0.
+
+Expected output (the bad-image drill):
+
+```
+Drill 'bad-image', T0 = 16:35:03 UTC: 1 alert(s). Times are after T0.
+
+Alert                        Service Fired  Recorded Cleared Incident
+-----                        ------- -----  -------- ------- --------
+IncidentLensImagePullFailure orders  2m 47s 3m 07s   4m 17s  sev1 resolved (older incident)
+```
 
 ## Troubleshooting
 
@@ -147,7 +160,80 @@ MTTD would always be 0. `Detected`, `Recorded` and `Resolved` are times after T0
 | payments won't start: `validation error ... chaos_...` | A switch was set out of range | Fix the value, or `-Action Stop` |
 | `incident-manager not reachable` in Report | Port 18004 in use, or incident-manager not ready | Close what uses the port; check `get pods` |
 | The Job's pod is `CreateContainerConfigError` | Secret `orders-db-credentials` missing | [database.md](database.md#the-orders-password-milestone-45) |
+| After resuming Argo CD, a `CHAOS_*` variable is still on the Deployment and Argo CD says **Synced** | Argo CD's self-heal puts back fields that *differ* from Git but doesn't remove a field that was only *added* by hand (its three-way diff treats it as someone else's) | `-Action Stop` removes `CHAOS_*` itself. By hand: `kubectl --context kind-incidentlens -n incidentlens set env deployment/payments CHAOS_LATENCY_MS-` |
+| Prometheus has a gap and alerts reset in the middle of a drill | The PC went to sleep (Modern Standby after 10 minutes on power, 3 on battery): the whole cluster stops | Keep the PC awake during drills (plugged in, lid open; or Settings → System → Power → Screen and sleep). Then run the drill again |
+| `Report` shows an alert under "(older incident)" | Alerts of the same service join an incident that is still open | Expected. Before 4.6 a *stale* incident (its resolve lost while the cluster was off) could swallow new alerts for days; incident-manager 0.7.0 resolves such stale alerts first |
 
-## Measured
+## Measured (2026-12-08, kind cluster)
 
-The results of each drill are added here after it runs.
+Times are after T0 (the fault injected). "Recorded" = when incident-manager stored the alert.
+Every IncidentLens alert was recorded about 20 seconds after it fired (Alertmanager's
+`group_wait`, then the webhook).
+
+| # | Scenario | Alerts that fired (time after T0) | Recovery after Stop |
+|---|---|---|---|
+| 1 | `oom` (30 MB/min) | First OOM kill at 2m52s. **`OOMKilled` 3m31s**, `ContainerRestarting` 6m31s | New pod at once; alerts clear within ~10 min |
+| 2 | `bad-image` | **`ImagePullFailure` 2m47s** (recorded 3m07s) | Bad pod gone within seconds; alert cleared at 4m17s |
+| 3 | `cpu` | **`CPUThrottling` 10m31s**. Throttled in 100 % of CPU periods; requests 64 ms instead of ~1 ms (below the 500 ms latency alert) | New pod at once |
+| 4 | `db-connections` | `PostgresConnectionsHigh` pending at 41 s (89 % used). **At 100 % it never fired: monitoring went blind** (finding 2) | Connections back to 4 at once; a waiting pod started within seconds |
+| 5 | `latency` (800 ms) | **`LatencyBudgetFastBurn` 3m51s**, `HighLatency` 6m28s, `LatencyBudgetSlowBurn` 17m51s | Alerts cleared ~5 min after Stop (5-minute windows) |
+| 6 | `bad-config` (`DATABASE_HOST` typo) | **No IncidentLens alert in 16 minutes** (finding 3). Only kube-prometheus-stack's `TargetDown` (10 min), `KubePodNotReady` (15 min), `KubeDeploymentRolloutStuck` (pending, ~25 min) | Old pod served throughout; the stuck pod was removed at once |
+| + | `errors` (50 %) | **`HighErrorRate` 6m11s**, `AvailabilityBudgetFastBurn` 9m34s, `AvailabilityBudgetSlowBurn` ~20 min. Incident raised to sev1 | Alerts cleared ~5 min after Stop |
+
+How to read it:
+
+- **Detection speed follows the `for:` times** set in 4.1–4.5: an alert fires 1–2 minutes
+  after its `for:` (metrics need a scrape and a rule evaluation first). The fastest signals
+  were `ImagePullFailure` and `OOMKilled`; the slowest were `CPUThrottling` (by design: short
+  bursts are normal) and the slow-burn alerts (meant for slow problems).
+- **The fast-burn alerts beat the symptom alerts** for latency (3m51s vs 6m28s), but not for
+  errors (9m34s vs 6m11s): at 50 % errors the 1-hour window needs ~8 minutes to cross 14.4×.
+- **`MemoryNearLimit` can't warn about a fast leak:** it needs 5 minutes above 90 %, and the
+  OOM kill came first, every time. It is for slow leaks; `OOMKilled` covers fast ones.
+- **One replica = a tiny outage per OOM kill:** `ServiceDown` went pending for a few seconds
+  while the pod restarted.
+
+## What the drills found
+
+1. **Wrong `service` label for sidecars, init containers and Jobs.** The container-level alerts
+   took the *container* name as the service, so incidents were opened for services called
+   `exporter`, `migrations` and `hog`. **Fixed:** the recording rule
+   `incidentlens:pod_service:info` maps each pod to the workload that owns it; the five rules
+   join on it ([alerts.md](alerts.md)).
+2. **A full database blinds its own monitoring.** At 100 % of connections the exporter (a
+   normal role) couldn't log in either: the connection metrics vanished, so
+   `PostgresConnectionsHigh` reset just before it would have fired, and `pg_up` stayed 1, so
+   `PostgresDown` didn't fire. Running apps kept working on their pooled connections, but no new
+   pod could start (orders' migration step: `remaining connection slots are reserved...`).
+   **Fixed:** Postgres keeps 3 connections for `pg_use_reserved_connections`, granted to the
+   exporter ([database.md](database.md#database-metrics-postgres-exporter)).
+3. **A rollout that can't finish raised no IncidentLens alert.** The rolling update kept the
+   old pod serving (good), but nothing told us the deploy was stuck, one pod restart away
+   from an outage. **Fixed:** new alert `IncidentLensRolloutStuck` (5 min) with its
+   [runbook](runbooks/incidentlens-rollout-stuck.md).
+4. **A stale incident swallowed new alerts.** The 2026-12-07 database incident had been reopened
+   by a slow-burn alert whose "resolved" notification was lost when the cluster was shut down
+   for the night (Alertmanager keeps no state). It stayed open, and the next day's bad-image
+   alert was attached to it. **Fixed:** incident-manager 0.7.0 treats a firing alert not re-sent
+   for 3 hours (`STALE_ALERT_HOURS`; Alertmanager re-sends every hour) as resolved when a new
+   alert arrives ([incident-manager.md](incident-manager.md#alertmanager-webhook)).
+5. **Argo CD's self-heal doesn't remove added fields.** It restored a changed image tag and
+   `DATABASE_HOST` within seconds, but left an *added* `CHAOS_LATENCY_MS` in place while showing
+   **Synced**. A hand-added setting can silently survive a "self-healing" GitOps setup.
+   The runner now removes `CHAOS_*` itself ([gitops.md](gitops.md#pause-an-app-drills-incidents)).
+6. **The PC went to sleep during a drill** (Modern Standby after 10 minutes): Prometheus had
+   a 16-minute gap and the first latency run had to be repeated.
+7. The postgres exporter was CPU-throttled 55–58 % after a cluster start (an incident, then
+   under the wrong name `exporter`). Its CPU limit is now 200m.
+
+The runner script itself had four bugs that only a real run showed (a one-item list splatted
+letter by letter, `rollout status` checked before Argo CD had acted, the added-field issue
+above, and a scenario without settings crashing the check); all are fixed.
+
+**Back-to-back drills on one service overlap:** a slow-burn alert of the previous drill can
+fire during the next one (the `cpu` report lists the `errors` drill's slow burn). `Report`
+lists alerts by start time; check the alert name against the scenario.
+
+**Still open:** setting a per-role connection limit (`ALTER ROLE orders CONNECTION LIMIT ...`)
+would keep one leaking app from using the whole database; to be decided with the remediation
+design in Phase 6.

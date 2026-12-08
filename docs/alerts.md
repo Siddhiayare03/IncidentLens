@@ -48,6 +48,7 @@ Each alert name links to its runbook.
 | [IncidentLensHighErrorRate](runbooks/incidentlens-high-error-rate.md) | > 5% of requests return 5xx (with > ~3 requests/min) | 5m | critical | DB connection exhaustion |
 | [IncidentLensHighLatency](runbooks/incidentlens-high-latency.md) | P95 latency > 500 ms (with > ~3 requests/min) | 5m | warning | latency injection |
 | [IncidentLensImagePullFailure](runbooks/incidentlens-image-pull-failure.md) | Container **or init container** stuck in `ErrImagePull` / `ImagePullBackOff` | 2m | critical | bad container image |
+| [IncidentLensRolloutStuck](runbooks/incidentlens-rollout-stuck.md) | A Deployment has more pods than wanted (old + new) and some are unavailable | 5m | warning | bad config (added in 4.6) |
 | [IncidentLensContainerRestarting](runbooks/incidentlens-container-restarting.md) | More than 2 restarts in 15 minutes | – | warning | crash loop |
 | [IncidentLensOOMKilled](runbooks/incidentlens-oom-killed.md) | Last exit was `OOMKilled` and it restarted in the last 10 minutes | – | warning | OOM |
 | [IncidentLensMemoryNearLimit](runbooks/incidentlens-memory-near-limit.md) | Memory > 90% of the limit | 5m | warning | OOM (early warning) |
@@ -60,7 +61,7 @@ Design notes:
 
 - **Symptoms first.** The first four describe what users feel (down, errors, slow). The others point at a cause inside Kubernetes, which shortens the investigation.
 - **Minimum traffic.** The error and latency alerts need more than 0.05 requests/second; otherwise 1 failure out of 2 requests would be "50% errors".
-- **A correct `service` label.** Kubernetes metrics (from kube-state-metrics and cAdvisor) carry `service="<the exporter>"`, which is misleading. The rules aggregate by `container` or `deployment` and copy that name into `service` with `label_replace`.
+- **A correct `service` label.** Kubernetes metrics (from kube-state-metrics and cAdvisor) carry `service="<the exporter>"`, which is misleading. Deployment-level rules copy the `deployment` name into `service` with `label_replace`. Pod- and container-level rules join on the recording rule **`incidentlens:pod_service:info`**, which maps each pod to the workload that owns it (`kube_pod_info`'s `created_by_name`, minus the ReplicaSet hash): `orders-74476f9789-kfflf` → `orders`, `postgres-0` → `postgres`. Until 4.6 these rules used the **container** name, which is wrong for sidecars and init containers: the chaos drills produced incidents for services called `exporter`, `migrations` and `hog`. Tested with promtool, including `postgres-0`'s exporter and a Job's pod.
 - **`ErrImagePull` ↔ `ImagePullBackOff`.** Kubernetes switches between the two while retrying. The rule ignores the `reason` so the alert stays one steady series and its `for:` timer isn't restarted at every switch.
 - **Init containers.** incident-manager's image is pulled first by its `migrations` init container; the app container then only waits in `PodInitializing`, which the first half of ImagePullFailure doesn't see. A second half (`or`) watches `kube_pod_init_container_status_waiting_reason` and takes the service name from the pod name (`incident-manager-767b94c466-72xqr` → `incident-manager`). Added in 4.3 after this gap was found in 4.2.
 - **The database (4.5).** `IncidentLensPostgresDown` and `IncidentLensPostgresConnectionsHigh` use the metrics of the postgres-exporter sidecar ([database.md](database.md#database-metrics-postgres-exporter)), whose series carry `service="postgres"`. If the pod runs but the exporter can't be scraped, the generic `IncidentLensServiceDown` fires for `postgres`. If the **whole pod is gone**, nothing is scraped and the series simply disappear (they don't become 0), so `IncidentLensPostgresDown` also fires when `pg_up` is **absent** (`absent()`). This gap was found while preparing the 4.5 drill and is covered by a promtool test. A database outage also shows up as `HighErrorRate` on orders (it answers 503): one incident per service, so expect both.
@@ -94,7 +95,7 @@ Expected output:
 
 ```
 Checking ../rules/incidentlens-alerts.yaml
-  SUCCESS: 12 rules found
+  SUCCESS: 14 rules found
 
 Processing test file: incidentlens-alerts.test.yaml
   SUCCESS
@@ -120,7 +121,7 @@ Prometheus and Alertmanager reload their configuration within about a minute, wi
 kubectl --context kind-incidentlens -n monitoring get prometheusrule incidentlens-monitoring-alerts
 ```
 
-Then, with the Prometheus port-forward running ([observability.md](observability.md#open-the-tools)), open http://localhost:9090/alerts. The groups `incidentlens.availability`, `incidentlens.kubernetes`, `incidentlens.pipeline` and `incidentlens.database` list 12 rules, all green (**Inactive**) on a healthy cluster.
+Then, with the Prometheus port-forward running ([observability.md](observability.md#open-the-tools)), open http://localhost:9090/alerts. The groups `incidentlens.availability`, `incidentlens.kubernetes`, `incidentlens.pipeline` and `incidentlens.database` list 13 alert rules, all green (**Inactive**) on a healthy cluster (the 14th rule, in `incidentlens.pods`, is the recording rule `incidentlens:pod_service:info`).
 
 ## See alerts
 

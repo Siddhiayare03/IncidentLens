@@ -58,6 +58,7 @@ Invoke-RestMethod -Method Post "http://localhost:8004/incidents/$($inc.id)/notes
 | IncidentLensHighErrorRate | critical | [incidentlens-high-error-rate.md](incidentlens-high-error-rate.md) |
 | IncidentLensHighLatency | warning | [incidentlens-high-latency.md](incidentlens-high-latency.md) |
 | IncidentLensImagePullFailure | critical | [incidentlens-image-pull-failure.md](incidentlens-image-pull-failure.md) |
+| IncidentLensRolloutStuck | warning | [incidentlens-rollout-stuck.md](incidentlens-rollout-stuck.md) |
 | IncidentLensContainerRestarting | warning | [incidentlens-container-restarting.md](incidentlens-container-restarting.md) |
 | IncidentLensOOMKilled | warning | [incidentlens-oom-killed.md](incidentlens-oom-killed.md) |
 | IncidentLensMemoryNearLimit | warning | [incidentlens-memory-near-limit.md](incidentlens-memory-near-limit.md) |
