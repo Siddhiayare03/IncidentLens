@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     service_name: str = "investigator"
-    service_version: str = "0.2.0"
+    service_version: str = "0.2.1"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_format: Literal["text", "json"] = "text"
     tracing_enabled: bool = False
@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     # Look this far back before the incident started (the cause often comes first:
     # a deploy, a slow memory climb).
     lookback_minutes: int = Field(default=30, ge=5, le=240)
+    # Alerts fire minutes AFTER a problem begins (their `for:` time, scrapes, rule evaluation),
+    # and an alert-opened incident starts when its first alert fired. Metrics are compared with
+    # a baseline that ends this long before the incident start, so the run-up to the alert
+    # (a memory climb before the OOM kill) counts as part of the problem.
+    detection_lead_minutes: int = Field(default=10, ge=0, le=30)
     # The longest window looked at, so an incident open for days doesn't mean huge queries.
     max_window_hours: int = Field(default=6, ge=1, le=48)
     # Each call to a data source gives up after this long; that source then reports an error.

@@ -10,7 +10,7 @@ from app.collectors import kubernetes, loki, prometheus, tempo
 from app.collectors.base import format_value, message_template
 from app.collectors.incident import describe_incident, investigation_window
 from tests.conftest import run
-from tests.fakes import NOW, STARTED, iso, replicaset, ts
+from tests.fakes import NOW, STARTED, iso, replicaset, series, ts
 
 
 def by_kind(drafts, kind):
@@ -306,3 +306,14 @@ def test_went_down_needs_the_target_to_have_been_up(before, during_min, during_m
     stats = prometheus.Stats(before_avg=before, during_max=during_max, during_min=during_min,
                              last=last, max_at=None)
     assert prometheus.went_down(stats) == signal
+
+
+def test_the_run_up_to_the_alert_counts_as_part_of_the_problem(make_ctx, world):
+    # Real case (OOM drill 2026-12-09): memory hit the limit at 10:04, the pod was killed, the
+    # OOMKilled alert fired and opened the incident at 10:06. The climb must not be "baseline".
+    world.prometheus["container_memory_working_set_bytes"] = series(
+        (ts(9, 40), 0.40), (ts(9, 50), 0.41), (ts(10, 2), 0.80), (ts(10, 4), 0.99), (ts(10, 7), 0.45))
+    memory = by_kind(run(prometheus.collect(make_ctx())), "metric.memory_vs_limit")
+    assert memory.signal == "abnormal"
+    assert memory.data["during_max"] == 0.99
+    assert round(memory.data["before_avg"], 3) == 0.405

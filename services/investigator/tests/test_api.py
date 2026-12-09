@@ -6,7 +6,7 @@ from tests.fakes import INCIDENT_ID
 def test_health(client):
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "service": "investigator", "version": "0.2.0"}
+    assert response.json() == {"status": "ok", "service": "investigator", "version": "0.2.1"}
 
 
 def test_ready(client):

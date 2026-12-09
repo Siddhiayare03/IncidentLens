@@ -48,9 +48,12 @@ Phase 5 is built in steps:
 | Loki | `logs.errors`: error and warning lines, grouped by message template (IDs and numbers replaced) | any ERROR / CRITICAL / FATAL line |
 | Tempo | `traces.problems`: failed or slow (> 500 ms) requests, the slowest with their trace IDs | any |
 
-Metrics are not copied point by point: each keeps the **average before** the incident started,
-the **max (or min) during** it, and the latest value. "Memory 41 % before, up to 99 % during"
-is what an engineer would look for in Grafana.
+Metrics are not copied point by point: each keeps the **baseline** average, the **max (or
+min) around the incident**, and the latest value. "Memory baseline 41 %, around the incident up
+to 99 %" is what an engineer would look for in Grafana. The baseline ends **10 minutes before**
+the incident start (`DETECTION_LEAD_MINUTES`): an alert-opened incident starts when the alert
+*fired*, minutes after the problem began (its `for:` time), so the run-up, e.g. the memory
+climb before an OOM kill, belongs to the problem, not to the baseline.
 
 Every item has a `query`: the exact PromQL, LogQL, TraceQL or Kubernetes API path, so a person
 can check it by hand.
@@ -359,6 +362,29 @@ What the first run (before the fixes) got wrong, and the fixes:
 | orders 12-07 → "traffic spike" | 0.11 → 0.35 req/s is "3×", but it's background noise | A spike also needs ≥ 2 req/s; overload alerts are latency, not errors (measured in 4.7) |
 | postgres 12-07 → inconclusive | `pg_up` had a gap, not a 0 | Gaps count as down while Prometheus was scraping (above) |
 | bad image 12-06 → "database down" | The gap-fill turned "no exporter yet" into "down for the whole window" | 0 for the whole window is "never seen" (`info`) |
+
+### Drills after deployment (2026-12-09, investigator 0.2.0 in the cluster)
+
+Three chaos drills ([chaos.md](chaos.md)), each investigated with `POST /investigations` a few
+seconds after incident-manager opened the incident, while it was still open. Reports stored.
+
+| Drill | Incident opened (after T0) | Deployed `rules-v1` | Time | After the baseline fix |
+|---|---|---|---|---|
+| `bad-image` (orders) | 3m23s | **`bad_image` 90 %** ✔, set off by the rollout | 0.9 s | `bad_image` 80 % ✔ (re-run after recovery) |
+| `oom` (payments) | 3m57s | `chaos_experiment` 75 % ✘; `oom` only 55 % | 0.6 s | **`oom` 90 %** ✔, set off by the chaos switch |
+| `db-connections` | 5m56s | **`db_connections_exhausted` 75 %** ✔; 5 causes ruled out | 0.7 s | same ✔ |
+
+**What the OOM drill found:** the pod was OOMKilled at about 07:55, the `OOMKilled` alert fired
+and opened the incident at 07:55:50, and the investigation compared metrics *before* and
+*after* that moment. The memory climb to the limit was therefore counted as the "before"
+baseline; after the restart memory was back at 59 %, so "memory normal" contradicted `oom`
+(−0.25). **Fix:** the baseline ends 10 minutes before the incident start
+(`DETECTION_LEAD_MINUTES`). Re-run on the same incident: `oom` 90 % with memory, restarts and
+the OOM kill as evidence, the chaos switch as what set it off. A regression test reproduces it.
+
+Score on drills the rules had never seen: **2 of 3 with the deployed rules, 3 of 3 after the
+fix**. The first OOM report stays stored (reports are never edited); investigating again adds a
+newer one, which `GET /rca` and the postmortem draft use.
 
 ## Troubleshooting
 
