@@ -1,5 +1,8 @@
 """The RCA report: what an investigation concludes, and the evidence behind it.
 
+The conclusion always comes from the rules. Since 5.3 a report may also carry an AI second
+opinion (`llm`), checked by app/llm/guard.py, and whether it agrees with the rules.
+
 A report either names a probable root cause (`conclusion = "root_cause"`) or says it can't
 (`"inconclusive"`). Every claim points at evidence IDs (E1, E2, ...) from the bundle, which
 is included, so the report can be checked without re-running anything.
@@ -15,6 +18,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.evidence import CollectorError, Evidence, TimeWindow
+from app.llm.schema import Agreement, LlmRun
 
 Conclusion = Literal["root_cause", "inconclusive"]
 # mechanism: HOW the service failed (out of memory, image can't be pulled...).
@@ -65,6 +69,10 @@ class RcaReport(BaseModel):
     duration_seconds: float
     evidence: list[Evidence]
     errors: list[CollectorError]
+    # ---- 5.3: the AI second opinion. The fields above stay the rules' (official) answer.
+    llm: LlmRun | None = Field(default=None, description="The AI step: used, skipped, failed or rejected")
+    agreement: Agreement | None = Field(
+        default=None, description="Rules vs AI root cause, when the AI answer was used")
 
     def stored_summary(self) -> dict:
         """The body of POST /incidents/{id}/rca: key fields, plus the whole report."""

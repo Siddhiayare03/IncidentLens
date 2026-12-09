@@ -20,6 +20,11 @@ env:
   TARGET_NAMESPACE: "incidentlens"
   # Never send LangGraph runs to LangSmith (a hosted service): incident data stays here.
   LANGSMITH_TRACING: "false"
+  # AI second opinion (5.3). "fake": scripted answers inside the pod - free, no network, no
+  # key. Every report it touches says provider "fake". The rules' conclusion stays official.
+  # "anthropic" (paid) is NOT enabled here: it needs Stage B approval and a key Secret.
+  LLM_PROVIDER: "fake"
+  LLM_FAKE_SCRIPT: "auto"
 
 # The token for POST /incidents/{id}/rca. Same hand-made Secret as incident-manager's RCA_TOKEN
 # (both run in this namespace). Never in Git: docs/investigator.md, "Create the RCA token".

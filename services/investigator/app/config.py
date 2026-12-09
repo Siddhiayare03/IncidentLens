@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     service_name: str = "investigator"
-    service_version: str = "0.2.1"
+    service_version: str = "0.3.0"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_format: Literal["text", "json"] = "text"
     tracing_enabled: bool = False
@@ -56,6 +56,28 @@ class Settings(BaseSettings):
     # cluster it comes from the hand-made Secret `investigator-rca-token` (docs/investigator.md).
     # Not set: investigations still run and return their report, but it is not stored.
     rca_token: SecretStr | None = Field(default=None, min_length=16)
+
+    # ---- AI second opinion (Milestone 5.3, app/llm/) ----
+    # none: no AI (the default). fake: scripted answers, free and offline (demos, tests).
+    # anthropic: the Claude API - PAID, and sends the redacted evidence to Anthropic.
+    # The rules' conclusion is always the official one; the AI answer is shown next to it.
+    llm_provider: Literal["none", "fake", "anthropic"] = "none"
+    llm_model: str = Field(default="claude-opus-5-5", min_length=1, max_length=100)
+    # How hard the model thinks (Opus 5.5 always thinks; effort sets how much). More = dearer.
+    llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    # Only for anthropic. Not set: the AI step is skipped (the report says so), nothing fails.
+    anthropic_api_key: SecretStr | None = Field(default=None, min_length=20)
+    llm_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
+    # Thinking counts as output, so this caps the cost of one answer (128 000 is the model's max).
+    llm_max_output_tokens: int = Field(default=8000, ge=1000, le=64000)
+    # Spending guard: AI calls allowed in any rolling hour (per pod). 0 = never call.
+    llm_max_calls_per_hour: int = Field(default=10, ge=0, le=1000)
+    # Requests larger than this (characters, about 4 per token) are not sent.
+    llm_max_prompt_chars: int = Field(default=200_000, ge=1000, le=2_000_000)
+    # Which scripted answer the fake gives (app/llm/client.py, FakeLlmClient).
+    llm_fake_script: Literal["auto", "disagree", "invented-evidence", "invented-number",
+                             "unknown-cause", "uncited-root", "overconfident",
+                             "malformed"] = "auto"
 
 
 @lru_cache

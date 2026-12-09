@@ -7,7 +7,7 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
 > **Current status: Phase 5, the AI investigation engine (in progress: evidence collection and rule-based RCA done).**
-> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and every alert also opens (or joins) an incident in the incident-manager service, which deduplicates, classifies severity, auto-resolves and measures MTTD/MTTA/MTTR. Orders and incidents are stored in PostgreSQL, whose own health is monitored too. Every alert links to a step-by-step runbook, and incident-manager drafts the postmortem from the incident's record. Six chaos scenarios have been run and measured, and a Locust load test measured each service's capacity. The investigator service collects the evidence for any incident (Kubernetes, metrics, logs, traces, rollouts), weighs ten known causes against it in a LangGraph workflow, and stores an evidence-backed RCA report with the incident (or says honestly that it is inconclusive); Claude's reasoning on top of it comes next.
+> Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and every alert also opens (or joins) an incident in the incident-manager service, which deduplicates, classifies severity, auto-resolves and measures MTTD/MTTA/MTTR. Orders and incidents are stored in PostgreSQL, whose own health is monitored too. Every alert links to a step-by-step runbook, and incident-manager drafts the postmortem from the incident's record. Six chaos scenarios have been run and measured, and a Locust load test measured each service's capacity. The investigator service collects the evidence for any incident (Kubernetes, metrics, logs, traces, rollouts), weighs ten known causes against it in a LangGraph workflow, and stores an evidence-backed RCA report with the incident (or says honestly that it is inconclusive). An AI second opinion can sit next to the rules' answer: every claim must cite evidence, plain code checks it, and the rules' conclusion stays official (offline fake in the local cluster; the paid Claude API is not enabled).
 
 ## Services
 
@@ -16,7 +16,7 @@ It watches a small set of sample microservices. This repository contains those s
 | Orders | 8001 | Creates and lists orders, stored in PostgreSQL ([docs/database.md](docs/database.md#orders-on-postgresql-milestone-45)) | `POST /orders`, `GET /orders?limit=&offset=`, `GET /orders/{id}` |
 | Payments | 8002 | Records payments for orders | `POST /payments`, `GET /payments`, `GET /payments/{id}` |
 | Inventory | 8003 | Tracks stock levels (starts with 3 sample items) | `GET /inventory`, `GET /inventory/{item_id}`, `PUT /inventory/{item_id}` |
-| Investigator | 8005 | Investigates an incident: evidence from Kubernetes, Prometheus, Loki and Tempo, rule-based hypotheses, an RCA report stored in incident-manager. Read-only towards the cluster ([docs/investigator.md](docs/investigator.md)) | `POST /investigations`, `POST /investigations/evidence` |
+| Investigator | 8005 | Investigates an incident: evidence from Kubernetes, Prometheus, Loki and Tempo, rule-based hypotheses, an RCA report stored in incident-manager, and an optional, evidence-checked AI second opinion. Read-only towards the cluster ([docs/investigator.md](docs/investigator.md)) | `POST /investigations`, `POST /investigations/evidence` |
 | Incident Manager | 8004 | Records incidents and their timelines in PostgreSQL; turns alerts into incidents ([docs/incident-manager.md](docs/incident-manager.md)) | `POST /incidents`, `GET /incidents`, `GET /incidents/{id}`, `PATCH /incidents/{id}`, `POST /incidents/{id}/notes`, `GET /incidents/stats`, `POST /webhooks/alertmanager`, `POST`/`GET /incidents/{id}/rca` |
 
 Every service also has `GET /health` (liveness: is it working?), `GET /ready` (readiness: can it take requests?), `GET /metrics` (numbers for Prometheus), plus interactive API docs at `http://localhost:<port>/docs`. There is no page at `/` itself, so `http://localhost:8001/` returns `{"detail":"Not Found"}`.
@@ -72,6 +72,7 @@ IncidentLens/
 │   ├── generate-traffic.ps1  Sends test traffic to the services
 │   ├── chaos/chaos.ps1       Starts, stops and reports a chaos scenario on the local cluster
 │   ├── loadtest/loadtest.ps1 Runs a Locust load test in the cluster and prints a capacity table
+│   ├── llm/show-prompt.ps1   Shows the AI request for an incident, its size and cost (sends nothing)
 │   └── ci/check-image-tags.sh  Used by CI: do the image tags in deploy/helm/values/ exist?
 ├── loadtest/                 Locust test (locustfile.py), its pytest tests and requirements
 └── services/
@@ -97,8 +98,9 @@ IncidentLens/
     ├── inventory/            Same layout
     ├── investigator/         Same layout, plus evidence collectors (app/collectors/: Kubernetes,
     │                         Prometheus, Loki, Tempo), the evidence model (app/evidence.py), the
-    │                         rule catalogue (app/rules.py), the LangGraph workflow (app/graph.py)
-    │                         and the RCA report (app/report.py)
+    │                         rule catalogue (app/rules.py), the LangGraph workflow (app/graph.py),
+    │                         the RCA report (app/report.py) and the AI second opinion (app/llm/:
+    │                         prompt, clients none/fake/anthropic, answer format, guard, budget)
     └── incident-manager/     Same layout, plus PostgreSQL access (db.py, db_models.py),
                               Alembic migrations (migrations/) and business rules (incidents.py)
 ```
@@ -351,5 +353,5 @@ Settings are checked when the service starts: an invalid value stops the service
 2. Kubernetes and Observability ✅
 3. CI/CD and GitOps ✅ (CI, image publishing, GitOps with Argo CD, Discord notifications)
 4. SRE and Incident Management ✅ ( SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅, orders on PostgreSQL ✅; chaos scenarios run and measured ✅: [docs/chaos.md](docs/chaos.md); load tests and capacity ✅: [docs/load-testing.md](docs/load-testing.md))
-5. **AI Investigation Engine** (current: evidence collection ✅, rule-based RCA workflow ✅ [docs/investigator.md](docs/investigator.md); Claude reasoning, automatic investigations next)
+5. **AI Investigation Engine** (current: evidence collection ✅, rule-based RCA workflow ✅ [docs/investigator.md](docs/investigator.md), AI second opinion: framework with an offline fake ✅ (Stage A); real Claude API (paid, needs approval) and automatic investigations next)
 6. Evaluation and Controlled Remediation
