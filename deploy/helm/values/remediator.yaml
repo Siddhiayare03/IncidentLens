@@ -1,4 +1,3 @@
-# image-tags-check: skip until the first image is built (removed together with adding the Argo CD app)
 # Remediator (C4, Phase 6.2): carries out APPROVED remediations. Guide: docs/remediation.md
 # Image: built and pushed to GHCR by CI (.github/workflows/ci.yaml, docs/ci-cd.md).
 #

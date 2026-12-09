@@ -3,7 +3,7 @@
     Read-only health check of the whole IncidentLens demo environment. Run it before a demo.
 
 .DESCRIPTION
-    Checks, in order: the kube context, the 9 Argo CD apps, the deployed image tags, the pods,
+    Checks, in order: the kube context, the 10 Argo CD apps, the deployed image tags, the pods,
     Prometheus (targets, rules, firing alerts), Alertmanager, Grafana, Loki, Tempo, the
     incident-manager, the investigator (LLM_PROVIDER must be fake), the remediator (must be in
     dry-run until C4b is approved) and the required Secrets.
@@ -35,8 +35,8 @@ $Context = 'kind-incidentlens'
 $Repo = (Resolve-Path "$PSScriptRoot/../..").Path
 
 $Apps = @('incidentlens-root', 'orders', 'payments', 'inventory', 'incident-manager',
-          'investigator', 'postgres', 'traffic', 'incidentlens-monitoring')
-$Services = @('orders', 'payments', 'inventory', 'incident-manager', 'investigator')
+          'investigator', 'remediator', 'postgres', 'traffic', 'incidentlens-monitoring')
+$Services = @('orders', 'payments', 'inventory', 'incident-manager', 'investigator', 'remediator')
 # Services that always receive traffic (from the traffic generator), so they always have logs and traces.
 $BusyServices = @('orders', 'payments', 'inventory')
 # Optional: everything works without them, minus one feature each (name -> what is missing).
@@ -125,7 +125,7 @@ Invoke-Check 'Git' {
     else { Add-Result 'Git' 'WARN' "origin/main is $($Target.Substring(0,7)) but your checkout is at $($localHead.Substring(0,7)): run git pull (image tags are read from your checkout)" }
 }
 
-# 3. Argo CD: all 9 apps Synced, Healthy and at the target commit.
+# 3. Argo CD: all 10 apps Synced, Healthy and at the target commit.
 Invoke-Check 'Argo CD' {
     $live = @{}
     foreach ($a in (Get-Kube applications -n argocd).items) { $live[$a.metadata.name] = $a }

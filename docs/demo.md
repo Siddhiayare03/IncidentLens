@@ -71,7 +71,7 @@ If the alert is slower than usual, stretch step 3; nothing later depends on the 
 
 ### 1. The system (0:00)
 
-Show the last preflight output and the Argo CD tiles (9 apps, all **Synced** and **Healthy**).
+Show the last preflight output and the Argo CD tiles (10 apps, all **Synced** and **Healthy**).
 
 > *Say:* five Python services run on Kubernetes: three business services (orders, payments,
 > inventory) and two SRE services: incident-manager records incidents, the investigator analyses
@@ -196,7 +196,7 @@ auto-resolves the incident once all its alerts have cleared:
 Expected timeline: `created`, `alert_firing`, `rca_attached` (actor `investigator`; a second
 one if you re-ran it by hand),
 `status_changed` (acknowledged, actor `demo`), `note`, `alert_resolved`,
-`status_changed Auto-resolved: all alerts cleared`. Argo CD shows all 9 apps Synced again.
+`status_changed Auto-resolved: all alerts cleared`. Argo CD shows all 10 apps Synced again.
 
 ### 8. Learning (12:30)
 

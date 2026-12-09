@@ -165,7 +165,7 @@ Expected images: orders=sha-9f8e7d6, payments=sha-9f8e7d6, ...
 
 [   3s] waiting for: orders@e6dc1d1, payments@e6dc1d1, incident-manager image sha-ea79b6c
 [  20s] waiting for: payments@e6dc1d1, incident-manager rolling out
-[  37s] DEPLOYED: all 9 apps Synced/Healthy at 1a2b3c4; all 5 services run their Git image.
+[  37s] DEPLOYED: all 10 apps Synced/Healthy at 1a2b3c4; all 6 services run their Git image.
 ```
 
 `app@e6dc1d1` means the app is still at that (older) commit. The exit code is 0 when deployed and
