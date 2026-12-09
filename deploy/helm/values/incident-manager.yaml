@@ -16,6 +16,19 @@ env:
   DATABASE_PORT: "5432"
   DATABASE_NAME: "incidents"
   DATABASE_USER: "incident_manager"
+  # Incidents left out of GET /incidents/stats, with the reason (docs/incident-manager.md,
+  # "Excluding incidents from the statistics"). The records themselves are never changed.
+  #   scope all:    a test, not a real incident: not counted at all
+  #   scope timing: real, but its timestamps are wrong: counted, left out of MTTD/MTTA/MTTR
+  STATS_EXCLUSIONS: |
+    {
+      "bd03bb0f-ab0f-43e6-9b1d-c1e36dae49e6": {"scope": "all",
+        "reason": "Manual verification incident created while checking the cluster (2026-12-06), not a real problem"},
+      "03394f04-020a-40ef-95ca-d7df0a1ab368": {"scope": "all",
+        "reason": "TEST alerts sent to Alertmanager by hand to check the 4.3 webhook (2026-12-06)"},
+      "f742b83c-a062-41d9-83c1-9b211503c234": {"scope": "timing",
+        "reason": "DB-down drill 2026-12-07: the outage lasted about 8 min, but a slow-burn alert reopened it and its resolve was lost while the PC was off; resolved by hand 22 h later"}
+    }
 
 # Secrets, from hand-made Secrets (never in Git):
 #   the database password (docs/database.md), the Alertmanager webhook token

@@ -13,7 +13,7 @@ IncidentLens monitors three sample microservices. Each one is a small FastAPI ap
                  in-memory             in-memory             in-memory
 ```
 
-In Phase 1 the services **do not call each other**. Each one stands alone, which keeps it simple to run and test. Calls between services can be added later, when they're useful for showing how a failure in one service spreads to another.
+In Phase 1 the services **do not call each other**. Each one stands alone, which keeps it simple to run and test. Calls between services can be added later, when they're useful for showing how a failure in one service spreads to another. (Still true at the end of Phase 5, on purpose: adding them would change every SLO baseline, chaos result and load-test number measured so far. Listed as a future improvement in [demo.md](demo.md#known-limitations-and-future-improvements).)
 
 ## Layers inside each service
 

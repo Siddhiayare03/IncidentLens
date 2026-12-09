@@ -122,6 +122,12 @@ Merge a pull request. That's it. Follow it with:
 ```powershell
 gh run watch                                                     # CI, ending with the Deploy job
 git pull                                                         # get the bot's deploy commit
+./scripts/gitops/wait-for-deploy.ps1                             # until every app runs it (next section)
+```
+
+By hand, the same information is in:
+
+```powershell
 kubectl --context kind-incidentlens -n argocd get applications  # OutOfSync → Synced, Progressing → Healthy
 kubectl --context kind-incidentlens -n incidentlens get pods -o custom-columns='POD:.metadata.name,IMAGE:.spec.containers[0].image'
 ```
@@ -131,6 +137,59 @@ Don't want to wait for the 2–3 minute check? Press **Refresh** on the app in t
 ```powershell
 kubectl --context kind-incidentlens -n argocd annotate application orders argocd.argoproj.io/refresh=normal --overwrite
 ```
+
+### Verify a deployment
+
+"Argo CD says Synced" is not yet "the new version runs". Three things must all be true:
+
+1. **Every app is at the new commit.** Each app checks GitHub on its own every 2–3 minutes, so
+   after a merge they catch up one by one, over 2–8 minutes. Until an app has seen the new
+   commit it still shows **Synced** (in step with the *old* commit), which looks like success.
+2. **Synced and Healthy** at that commit.
+3. **The pods run the image tag from Git, and the rollout has finished.** For a few seconds an
+   app can be Synced/Healthy while the new pod is still starting.
+
+`scripts/gitops/wait-for-deploy.ps1` checks all three every 15 seconds until they hold:
+
+```powershell
+git pull                                          # the bot's deploy commit must be in your checkout
+./scripts/gitops/wait-for-deploy.ps1              # waits for the newest commit on main (max 10 min)
+./scripts/gitops/wait-for-deploy.ps1 -Refresh     # the same, but asks Argo CD to check Git now
+```
+
+Expected output:
+
+```
+Waiting for 1a2b3c4 (Deploy sha-9f8e7d6 [orders, payments, inventory, incident-manager, investigator]) - timeout 10 min
+Expected images: orders=sha-9f8e7d6, payments=sha-9f8e7d6, ...
+
+[   3s] waiting for: orders@e6dc1d1, payments@e6dc1d1, incident-manager image sha-ea79b6c
+[  20s] waiting for: payments@e6dc1d1, incident-manager rolling out
+[  37s] DEPLOYED: all 9 apps Synced/Healthy at 1a2b3c4; all 5 services run their Git image.
+```
+
+`app@e6dc1d1` means the app is still at that (older) commit. The exit code is 0 when deployed and
+1 on timeout, so it can be used in other scripts. Options: `-Revision <sha>` to wait for a
+specific commit, `-TimeoutMinutes 15`.
+
+What it changes: nothing, without `-Refresh`. With `-Refresh` it adds the annotation
+`argocd.argoproj.io/refresh=normal` to the apps that are behind (at most once every 2 minutes per
+app). That is what the **Refresh** button does: "look at Git now"; Argo CD removes the annotation
+when done.
+
+**If an app stays behind** after a refresh, look at its conditions:
+
+```powershell
+kubectl --context kind-incidentlens -n argocd get application orders -o jsonpath='{range .status.conditions[*]}{.type}: {.message}{"\n"}{end}'
+```
+
+| Condition | Meaning | Fix |
+|---|---|---|
+| `ComparisonError ... lookup github.com ... no such host` | Argo CD can't reach GitHub (network, or the PC just woke up). Sync status shows **Unknown**; the running version keeps serving | Wait; it retries by itself |
+| `ComparisonError ... failed to generate manifest` | The chart or values don't render | See [Troubleshooting](#troubleshooting) |
+| none, but the old commit | A cached answer | Hard refresh (re-reads everything; more work for Argo CD, so only when needed): `kubectl --context kind-incidentlens -n argocd annotate application orders argocd.argoproj.io/refresh=hard --overwrite` |
+
+The demo preflight ([demo.md](demo.md)) runs the same checks once, without waiting, among its others.
 
 ### Roll back
 Revert the bot's deploy commit in Git; Argo CD deploys the previous image:
@@ -206,7 +265,7 @@ Argo CD leaves it and still shows **Synced**. Found in the 4.6 chaos drills
 | App **OutOfSync** for a long time | Automated sync paused, or a sync error | `describe application <app>` → *Conditions* / *Operation State*; resume it if paused |
 | App **Degraded** | Deployed, but a pod isn't healthy (e.g. `ImagePullBackOff`, `CrashLoopBackOff`) | Treat it like any failing pod: `kubectl describe pod` ([runbooks](runbooks/README.md)). Fix in Git, or revert the deploy commit |
 | `ComparisonError` / `Unable to generate manifests` | The chart or values don't render | Run `helm template` locally with the same values; CI's Helm job should catch it before merge |
-| New commit not deployed after 5 minutes | Argo CD hasn't checked yet, or the Deploy job didn't run | `gh run list --branch main` (did *Deploy* succeed?); press **Refresh**; check `.status.sync.revision` |
+| New commit not deployed after 5 minutes | Argo CD hasn't checked yet, or the Deploy job didn't run | `gh run list --branch main` (did *Deploy* succeed?); `./scripts/gitops/wait-for-deploy.ps1 -Refresh` ([Verify a deployment](#verify-a-deployment)) |
 | Deploy job: `Could not push the deploy commit` | Several merges at once kept changing `main` | Re-run the job: `gh run rerun <id> --failed` |
 | My `kubectl` / `helm` change disappeared | Self-heal | Expected. Change Git, or [pause the app](#pause-an-app-drills-incidents) |
 | A paused app un-paused itself | Only the app was paused; the root app synced after a new commit and re-applied it from Git | Pause the root app as well ([steps](#pause-an-app-drills-incidents)) |

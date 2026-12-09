@@ -9,6 +9,8 @@ It watches a small set of sample microservices. This repository contains those s
 > **Current status: Phase 5, the AI investigation engine (in progress: evidence collection and rule-based RCA done).**
 > Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and every alert also opens (or joins) an incident in the incident-manager service, which deduplicates, classifies severity, auto-resolves and measures MTTD/MTTA/MTTR. Orders and incidents are stored in PostgreSQL, whose own health is monitored too. Every alert links to a step-by-step runbook, and incident-manager drafts the postmortem from the incident's record. Six chaos scenarios have been run and measured, and a Locust load test measured each service's capacity. The investigator service collects the evidence for any incident (Kubernetes, metrics, logs, traces, rollouts), weighs ten known causes against it in a LangGraph workflow, and stores an evidence-backed RCA report with the incident (or says honestly that it is inconclusive). An AI second opinion can sit next to the rules' answer: every claim must cite evidence, plain code checks it, and the rules' conclusion stays official (offline fake in the local cluster; the paid Claude API is not enabled).
 
+**See it work:** [docs/demo.md](docs/demo.md) is a 15-minute demonstration: a real fault becomes an alert, a Discord message, an incident, an RCA report, a recovery and a postmortem draft. `./scripts/demo/preflight.ps1` checks beforehand that everything is ready.
+
 ## Services
 
 | Service | Port | What it does | Endpoints |
@@ -50,7 +52,8 @@ IncidentLens/
 │   ├── database.md           PostgreSQL: passwords, orders database, metrics, psql, backups
 │   ├── chaos.md              Chaos scenarios: safety rules, chaos switches, how to run a drill, results
 │   ├── load-testing.md       Locust load tests: how to run, measured capacity per service
-│   └── investigator.md       Incident investigation (Phase 5): evidence, rules, RCA reports, security
+│   ├── investigator.md       Incident investigation (Phase 5): evidence, rules, RCA reports, security
+│   └── demo.md               The 15-minute end-to-end demo: preflight, drill, RCA, recovery, postmortem
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
 │   ├── argocd/               Argo CD settings, AppProject, root app, apps/ (services, postgres, monitoring, traffic)
@@ -73,6 +76,8 @@ IncidentLens/
 │   ├── chaos/chaos.ps1       Starts, stops and reports a chaos scenario on the local cluster
 │   ├── loadtest/loadtest.ps1 Runs a Locust load test in the cluster and prints a capacity table
 │   ├── llm/show-prompt.ps1   Shows the AI request for an incident, its size and cost (sends nothing)
+│   ├── demo/preflight.ps1    Read-only check of the whole system before a demo (PASS / WARN / FAIL)
+│   ├── gitops/wait-for-deploy.ps1  Waits until Argo CD runs a Git commit everywhere
 │   └── ci/check-image-tags.sh  Used by CI: do the image tags in deploy/helm/values/ exist?
 ├── loadtest/                 Locust test (locustfile.py), its pytest tests and requirements
 └── services/

@@ -159,7 +159,18 @@ class IncidentPage(BaseModel):
 class DurationStats(BaseModel):
     count: int            # incidents that have both timestamps
     mean_seconds: float | None
+    median_seconds: float | None   # half the incidents took less, half more
+    p90_seconds: float | None      # 9 in 10 incidents took less
     max_seconds: float | None
+
+
+class ExcludedIncident(BaseModel):
+    """An incident left out of the statistics (config STATS_EXCLUSIONS), and why."""
+
+    id: uuid.UUID
+    title: str
+    scope: Literal["all", "timing"]
+    reason: str
 
 
 class IncidentStats(BaseModel):
@@ -172,6 +183,8 @@ class IncidentStats(BaseModel):
     mttd: DurationStats   # mean time to detect:      started_at -> detected_at
     mtta: DurationStats   # mean time to acknowledge: detected_at -> acknowledged_at
     mttr: DurationStats   # mean time to recover:     started_at -> resolved_at
+    include_excluded: bool    # true: raw numbers, the exclusions below were NOT applied
+    excluded: list[ExcludedIncident]   # exclusions that apply to this window
 
 
 # ---------- Alertmanager webhook (payload format version 4) ----------

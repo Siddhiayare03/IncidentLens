@@ -28,6 +28,14 @@ defaultRules:
     kubeSchedulerAlerting: false
     kubeSchedulerRecording: false
     windows: false
+  # Single rules switched off (C1). The kind node runs inside Docker Desktop's WSL2 VM, whose
+  # clock is kept in step by Windows, not by NTP inside the node: node-exporter then sees
+  # "not synchronised" for a while after the PC sleeps or resumes. The alerts went to the
+  # "null" receiver anyway (no Discord, no incident), but showed in Prometheus/Alertmanager.
+  # On a real server with NTP, keep them.
+  disabled:
+    NodeClockNotSynchronising: true
+    NodeClockSkewDetected: true
 
 # ---------- Prometheus ----------
 prometheus:
