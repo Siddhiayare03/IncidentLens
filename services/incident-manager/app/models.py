@@ -15,7 +15,8 @@ from pydantic.alias_generators import to_camel
 Severity = Literal["sev1", "sev2", "sev3", "sev4"]
 Status = Literal["open", "acknowledged", "resolved", "closed"]
 EventKind = Literal["created", "status_changed", "severity_changed", "note",
-                    "alert_firing", "alert_resolved", "start_time_changed", "rca_attached"]
+                    "alert_firing", "alert_resolved", "start_time_changed", "rca_attached",
+                    "remediation"]
 Source = Literal["manual", "alertmanager"]
 AlertStatus = Literal["firing", "resolved"]
 RcaConclusion = Literal["root_cause", "inconclusive"]
@@ -295,3 +296,86 @@ class RcaReport(BaseModel):
     confidence: float | None
     summary: str
     report: dict
+
+
+# ---------- Remediations (C4) ----------
+RemediationAction = Literal["sync_app", "restart_deployment"]
+RemediationStatus = Literal["proposed", "approved", "running", "rejected", "expired",
+                            "succeeded", "failed", "refused", "dry_run"]
+RemediationOutcome = Literal["succeeded", "failed", "refused", "dry_run"]
+# A person's name: letters, digits, dot, dash, underscore, space. It goes into the audit log.
+PersonName = Field(min_length=2, max_length=100, pattern=r"^[A-Za-z0-9._\- ]+$", examples=["siddhi"])
+MAX_OUTCOME_BYTES = 64 * 1024
+
+
+class RemediationCreate(BaseModel):
+    """A proposed fix. Allowed actions and targets: app/remediations.py (ALLOWLIST)."""
+
+    action: RemediationAction
+    target: str = Field(min_length=1, max_length=63, pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+                        examples=["orders"])
+    reason: str = Field(min_length=5, max_length=2000,
+                        examples=["RCA: bad_image (90 %); the app is paused and out of sync with Git"])
+    rca_id: int | None = Field(default=None, ge=1, description="The RCA report this comes from")
+    actor: str = PersonName
+
+
+class RemediationDecision(BaseModel):
+    """Approve or reject: who decided, and optionally why."""
+
+    approver: str = PersonName
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+class RemediationResult(BaseModel):
+    """What the remediator reports when it is done."""
+
+    outcome: RemediationOutcome
+    summary: str = Field(min_length=1, max_length=2000)
+    details: dict = Field(default_factory=dict,
+                          description="Pre-checks, the steps taken, the recovery check")
+
+    @field_validator("details")
+    @classmethod
+    def check_size(cls, value: dict) -> dict:
+        if len(json.dumps(value)) > MAX_OUTCOME_BYTES:
+            raise ValueError(f"details are larger than {MAX_OUTCOME_BYTES // 1024} KiB")
+        return value
+
+
+class RemediationAuditEntry(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    at: datetime
+    step: str
+    actor: str
+    message: str
+    details: dict
+
+
+class Remediation(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    incident_id: uuid.UUID
+    action: RemediationAction
+    target: str
+    status: RemediationStatus
+    source: Literal["auto", "manual"]
+    reason: str
+    rca_id: int | None
+    proposed_by: str
+    proposed_at: datetime
+    decided_by: str | None
+    decided_at: datetime | None
+    decision_comment: str | None
+    claimed_at: datetime | None
+    finished_at: datetime | None
+    outcome_summary: str | None
+    outcome: dict | None
+    updated_at: datetime
+
+
+class RemediationDetail(Remediation):
+    audit: list[RemediationAuditEntry]

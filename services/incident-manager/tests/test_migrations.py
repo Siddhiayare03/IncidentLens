@@ -23,7 +23,7 @@ def test_database_is_at_the_latest_migration(engine):
     with engine.connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
 
-    assert version == "0003"
+    assert version == "0004"
 
 
 def test_running_migrations_again_is_safe(engine):

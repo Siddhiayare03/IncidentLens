@@ -14,6 +14,8 @@ severity classification and MTTD / MTTA / MTTR.
 
 Since Milestone 4.4 it also writes a **postmortem draft** from an incident's record ([below](#postmortem-drafts)); the steps for handling each alert are in the [runbooks](runbooks/README.md).
 
+Since 0.10.0 (C4) it also stores **remediations**: proposed fixes, a person's approval, and an append-only audit log ([below](#remediations)).
+
 ## Concepts in plain English
 
 | Term | Meaning |
@@ -68,6 +70,10 @@ Base address: `http://localhost:8004` (locally, or through port-forward). Intera
 | `GET /incidents/{id}/postmortem` | A postmortem draft in Markdown, pre-filled from the incident ([below](#postmortem-drafts)). Read-only | 200 `text/markdown` | 404, 422 |
 | `POST /incidents/{id}/rca` | For the investigator only: store an RCA report ([below](#rca-reports)). Needs `Authorization: Bearer <RCA token>` | 201 + the stored report | 401, 404, 422 |
 | `GET /incidents/{id}/rca` | The newest RCA report of the incident | 200 | 404 (no incident, or not investigated yet), 422 |
+| `POST /incidents/{id}/remediations` | Propose a fix ([remediation.md](remediation.md#api)). Needs the remediator or the approval token | 201 + the remediation | 401, 404, 409, 422, 503 |
+| `GET /incidents/{id}/remediations`, `GET /remediations`, `GET /remediations/{id}` | Remediations of an incident / all (filters `status`, `target`, `limit`) / one with its audit trail | 200 | 404, 422 |
+| `POST /remediations/{id}/approve`, `/reject` | A person's decision. Needs the approval token | 200 | 401, 404, 409, 503 |
+| `POST /remediations/{id}/claim`, `/result` | For the remediator only. Needs the remediator token | 200 | 401, 404, 409, 422, 503 |
 | `GET /health` | Liveness: the process is up (does **not** check the database) | 200 | |
 | `GET /ready` | Readiness: runs `SELECT 1` on the database | 200 | 503 database unreachable |
 | `GET /metrics` | Prometheus metrics | 200 | |
@@ -351,6 +357,30 @@ incident and sends its report here; incident-manager stores it with the incident
 kubectl --context kind-incidentlens get --raw "/api/v1/namespaces/incidentlens/services/incident-manager:8004/proxy/incidents/<id>/rca"
 ```
 
+## Remediations
+
+Since 0.10.0 (C4). The full guide, including setup, is [remediation.md](remediation.md). What lives here:
+
+- **Tables** (migration `0004`):
+  - `remediations`: one row per proposed fix, with its status, who proposed and decided it,
+    and the outcome (JSONB).
+  - `remediation_audit`: one row per step.
+- **Rules** (`app/remediations.py`):
+  - The allowlist (`sync_app`, `restart_deployment` on orders, payments, inventory).
+  - The lifecycle: `proposed → approved → running → succeeded | failed | refused | dry_run`,
+    or `rejected` / `expired`.
+  - Time limits (60 / 15 / 30 min, applied lazily before every read and decision).
+  - Atomic claims (`SELECT ... FOR UPDATE`).
+- **Two tokens:**
+  - `REMEDIATOR_TOKEN`: propose, claim, report.
+  - `APPROVAL_TOKEN`: approve, reject, propose by hand.
+  - Both are optional. Without both, or if they are equal, the endpoints answer 503.
+- **Database guarantees:**
+  - A partial unique index allows only one active remediation per incident + action + target.
+  - A trigger makes `remediation_audit` **append-only**: `UPDATE` and `DELETE` fail, even for the app.
+  - Each step also adds a `remediation` event to the incident's timeline.
+- **Metric:** `incident_remediations_total{status}`.
+
 ## Data model
 
 ```
@@ -363,7 +393,7 @@ incidents                                  incident_events (the timeline)
 │ source  manual|alertmanager  │           │  severity_changed|note|       │
 │ dedup_key (service; unique   │           │  alert_firing|alert_resolved| │
 │   while open/acknowledged)   │           │  start_time_changed|          │
-│                              │           │  rca_attached (5.2)           │
+│                              │           │  rca_attached (5.2)|remediation│
 │ started_at   (problem began) │           │ message, actor               │
 │ detected_at  (alert fired)   │           └──────────────────────────────┘
 │ created_at   (recorded)      │
@@ -385,6 +415,20 @@ incidents                                  incident_events (the timeline)
                                             │ confidence 0..1  CHECK        │
                                             │ summary, report (JSONB)       │
                                             └──────────────────────────────┘
+                                            remediations (C4), 1 incident : * remediations
+                                            ┌──────────────────────────────┐
+                                            │ id integer PK, incident_id FK │
+                                            │ action, target, status CHECK  │
+                                            │ source auto|manual, reason    │
+                                            │ rca_id FK, proposed_by/_at    │
+                                            │ decided_by/_at, comment       │
+                                            │ claimed_at, finished_at       │
+                                            │ outcome_summary, outcome JSONB│
+                                            │ one active per incident+action│
+                                            │   +target (partial UNIQUE)    │
+                                            └──────────────────────────────┘
+                                            remediation_audit (C4): append-only
+                                            (trigger), 1 remediation : * rows
 ```
 
 Design decisions:
@@ -408,12 +452,14 @@ services/incident-manager/
 │   ├── alert_ingest.py  Alerts → incidents: dedup, correlation, reopen, auto-resolve (4.3)
 │   ├── classification.py  Severity rule: category × service tier (4.3)
 │   ├── webhook.py       POST /webhooks/alertmanager (4.3)
-│   ├── auth.py          Bearer token checks: webhook token, RCA token (5.2)
+│   ├── auth.py          Bearer token checks: webhook token, RCA token (5.2), remediation tokens (C4)
+│   ├── remediations.py  Remediation rules: allowlist, lifecycle, time limits, audit (C4)
+│   ├── remediation_routes.py  The remediation endpoints (C4)
 │   ├── postmortem.py    Incident → Markdown postmortem draft (4.4), with the RCA report (5.2)
 │   ├── routes.py        HTTP endpoints → incidents.py
 │   ├── migrate.py       `python -m app.migrate`: wait for the DB, then apply migrations
 │   └── metrics.py, middleware.py, logging_config.py, tracing.py   (same as the other services)
-├── migrations/          Alembic: env.py + versions/0001_create_incidents.py, 0002_alert_incidents.py, 0003_rca_reports.py
+├── migrations/          Alembic: env.py + versions/0001_create_incidents.py … 0004_remediations.py
 ├── alembic.ini
 └── tests/               pytest against a real PostgreSQL (testcontainers)
 ```
@@ -445,6 +491,10 @@ Migration `0003` (Milestone 5.2) adds the `rca_reports` table and the `rca_attac
 kind (the CHECK constraint is replaced, like in 0002). The 0.7.0 code works on the new schema,
 so rolling back the app alone is safe. A test upgrades from 0002 with data in the database,
 checks the new constraints, and downgrades again (removing `rca_attached` events first).
+
+Migration `0004` (C4) adds `remediations` and `remediation_audit`, the `remediation` event
+kind, and the append-only trigger (a small PL/pgSQL function). Its downgrade removes them
+(and the `remediation` events first).
 
 To change the schema:
 
@@ -491,7 +541,7 @@ The tests use a **real PostgreSQL**: [testcontainers](https://testcontainers.com
 throwaway `postgres:19.0-trixie` container for the run and removes it afterwards, on your PC and
 in GitHub Actions. **Docker Desktop must be running.**
 - The first run downloads the image.
-- After that, the 203 tests take about 30 s.
+- After that, the 241 tests take about 40 s.
 
 They cover:
 - every endpoint, filter and paging
@@ -506,6 +556,7 @@ They cover:
 - MTTD / MTTA / MTTR statistics (mean, median, p90), `started_at` corrections, and the exclusions (including a check of the list in the values file)
 - postmortem drafts: every section filled or TODO, durations, timeline order, escaping of user text, safe runbook links, and the same headings as `docs/postmortems/TEMPLATE.md`
 - RCA reports: token (missing, wrong, the webhook's), validation and size limit, newest wins, timeline event, metric, cascade delete, the postmortem's probable-cause section and escaping of report text, migration 0003
+- remediations: the whole lifecycle, the allowlist, which token may do what (and 503 when unconfigured or equal), one claim only, duplicates, every time limit, the append-only trigger, the timeline events and the metric
 
 Why not SQLite? It differs from Postgres in types, time zones and constraints, so tests could pass
 on SQLite and fail in production.
@@ -517,6 +568,7 @@ Nothing extra was needed, because the service uses the same building blocks as t
   - `incidents_created_total{severity}`
   - `incident_status_changes_total{status}`
   - `incident_rca_reports_total{conclusion}` (5.2)
+  - `incident_remediations_total{status}` (C4)
 - **Logs:** JSON lines in Loki, `{namespace="incidentlens", app="incident-manager"}`. Incident log lines carry `incident_id`.
 - **Traces:** each request in Tempo contains one span per SQL query (`SELECT incidents`, `INSERT incidents`...), with the SQL text. This shows exactly where a slow request spent its time.
 
@@ -531,6 +583,7 @@ real traffic (they need more than 0.05 requests per second).
 - Input validation on every field: lengths, allowed values, a time zone on times, no future start times.
 - The webhook requires a bearer token (Secret `incident-manager-webhook`), compared in constant time.
 - Storing RCA reports requires a different bearer token (Secret `investigator-rca-token`), also compared in constant time. A report can't change an incident's status or severity.
+- Remediations use two more tokens (Secrets `remediator-token` and `remediation-approval-token`). Only the approval token can approve, and it is in no other pod ([remediation.md](remediation.md#security)).
 - **The rest of the API has no authentication yet:** it is reachable only inside the cluster (ClusterIP).
 
 ## Troubleshooting

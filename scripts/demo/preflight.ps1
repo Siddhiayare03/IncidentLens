@@ -5,7 +5,8 @@
 .DESCRIPTION
     Checks, in order: the kube context, the 9 Argo CD apps, the deployed image tags, the pods,
     Prometheus (targets, rules, firing alerts), Alertmanager, Grafana, Loki, Tempo, the
-    incident-manager, the investigator (LLM_PROVIDER must be fake) and the required Secrets.
+    incident-manager, the investigator (LLM_PROVIDER must be fake), the remediator (must be in
+    dry-run until C4b is approved) and the required Secrets.
     Every line ends as PASS, WARN or FAIL.
 
     READ-ONLY: it only uses `kubectl get` (including `get --raw` GET requests through the API
@@ -38,8 +39,14 @@ $Apps = @('incidentlens-root', 'orders', 'payments', 'inventory', 'incident-mana
 $Services = @('orders', 'payments', 'inventory', 'incident-manager', 'investigator')
 # Services that always receive traffic (from the traffic generator), so they always have logs and traces.
 $BusyServices = @('orders', 'payments', 'inventory')
-# Optional: everything works without it, minus one feature (5.4: the Discord RCA message).
-$OptionalSecrets = @{ 'incidentlens' = @('investigator-discord') }
+# Optional: everything works without them, minus one feature each (name -> what is missing).
+$OptionalSecrets = @{
+    'incidentlens' = [ordered]@{
+        'investigator-discord'       = "no automatic Discord messages (docs/investigator.md, 'Discord messages')"
+        'remediator-token'           = "no remediation proposals or dry runs (docs/remediation.md, 'Setup')"
+        'remediation-approval-token' = "nobody can approve a remediation (docs/remediation.md, 'Setup')"
+    }
+}
 $RequiredSecrets = [ordered]@{
     'incidentlens' = @('postgres-credentials', 'orders-db-credentials', 'incident-manager-webhook', 'investigator-rca-token')
     'monitoring'   = @('alertmanager-discord', 'incident-manager-webhook', 'grafana-admin')
@@ -283,7 +290,21 @@ Invoke-Check 'investigator' {
     } else { Add-Result 'investigator' 'WARN' 'automatic investigation off: investigate by hand (docs/demo.md, step 5)' }
 }
 
-# 13. Secrets: they exist (names only - values are never read or printed).
+# 13. remediator (C4): healthy, and in dry-run until execution is approved (C4b).
+Invoke-Check 'remediator' {
+    $found = & kubectl --context $Context -n incidentlens get deployment remediator --ignore-not-found -o name 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "kubectl get deployment remediator failed: $found" }
+    if (-not $found) { Add-Result 'remediator' 'WARN' 'not deployed yet (docs/remediation.md, "Setup")'; return }
+    $h = Get-ServiceApi 'incidentlens' 'remediator' 8006 '/health'
+    $d = Get-Kube deployment remediator -n incidentlens
+    $mode = ($d.spec.template.spec.containers[0].env | Where-Object { $_.name -eq 'REMEDIATION_MODE' }).value
+    if (-not $mode) { $mode = 'dry-run' }   # the service's default
+    if ($h.status -ne 'ok') { Add-Result 'remediator' 'FAIL' "health: $($h.status)" }
+    elseif ($mode -ne 'dry-run') { Add-Result 'remediator' 'FAIL' "REMEDIATION_MODE=$mode - execution is not approved yet (C4b)" }
+    else { Add-Result 'remediator' 'PASS' "v$($h.version), REMEDIATION_MODE=dry-run (approved fixes are checked and reported, never applied)" }
+}
+
+# 14. Secrets: they exist (names only - values are never read or printed).
 Invoke-Check 'Secrets' {
     foreach ($ns in $RequiredSecrets.Keys) {
         $names = & kubectl --context $Context -n $ns get secrets -o 'custom-columns=NAME:.metadata.name' --no-headers 2>&1
@@ -291,10 +312,11 @@ Invoke-Check 'Secrets' {
         $missing = @($RequiredSecrets[$ns] | Where-Object { $_ -notin $names })
         if ($missing.Count) { Add-Result 'Secrets' 'FAIL' "$ns : missing $($missing -join ', ') (see docs/demo.md, 'If the preflight fails')" }
         else { Add-Result 'Secrets' 'PASS' "$ns : $($RequiredSecrets[$ns] -join ', ')" }
-        foreach ($optional in @($OptionalSecrets[$ns])) {
-            if ($optional -and $optional -notin $names) {
-                Add-Result 'Secrets' 'WARN' "$ns : $optional missing - no automatic RCA messages in Discord (docs/investigator.md, 'Discord messages')"
-            } elseif ($optional) { Add-Result 'Secrets' 'PASS' "$ns : $optional (optional)" }
+        $optional = $OptionalSecrets[$ns]
+        if (-not $optional) { continue }
+        foreach ($name in $optional.Keys) {
+            if ($name -notin $names) { Add-Result 'Secrets' 'WARN' "$ns : $name missing (optional) - $($optional[$name])" }
+            else { Add-Result 'Secrets' 'PASS' "$ns : $name (optional)" }
         }
     }
 }

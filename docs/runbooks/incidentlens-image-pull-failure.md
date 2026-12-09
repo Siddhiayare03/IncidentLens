@@ -64,6 +64,13 @@ Expected for a good tag: JSON describing the image. `manifest unknown` = it does
 2. **Wrong tag in Git:** revert the commit that set it ([gitops.md, Roll back](../gitops.md#roll-back)).
 3. **Private package:** GitHub → your profile → **Packages** → the package → **Package settings** → **Change visibility** → Public.
 
+**Suggested fix in Discord:** when the RCA says `bad_image`, the remediator proposes `sync_app`
+for the service ([remediation.md](../remediation.md)). It only helps in case 1 (the app is
+OutOfSync with Git); if Git holds the bad tag, its pre-check refuses and you revert instead.
+Approve with `./scripts/remediation/remediate.ps1 -Approve <id> -Approver <name>` only after the
+triage above agrees. (C4a: a dry run that reports what it would do.) A restart is never the fix
+here: the remediator refuses `restart_deployment` while a pod waits for its image.
+
 ## Verify
 
 ```powershell

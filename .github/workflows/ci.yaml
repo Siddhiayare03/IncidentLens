@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false          # one failing service doesn't cancel the others
       matrix:
-        service: [orders, payments, inventory, incident-manager, investigator]
+        service: [orders, payments, inventory, incident-manager, investigator, remediator]
     defaults:
       run:
         working-directory: services/${{ matrix.service }}
@@ -102,12 +102,33 @@ jobs:
             echo "::error::LLM_PROVIDER=anthropic / ANTHROPIC_API_KEY / AUTO_INVESTIGATION_ALLOW_PAID_AI must not be set in deploy/helm/values (not approved)"
             exit 1
           fi
+      # Remediation (C4): the remediator changes the cluster only after a person's approval, and
+      # in C4a it may not change it at all. Two guards on its settings (docs/remediation.md):
+      # 1. dry-run only: execution is switched on in C4b, by removing this guard in review.
+      # 2. its Role never gets dangerous permissions, whatever milestone.
+      - name: Remediator stays in dry-run (C4a)
+        run: |
+          # `grep -v` drops comment lines, so explanations may name the forbidden words.
+          if grep -rnE 'REMEDIATION_MODE:[[:space:]]*"?execute' deploy/helm/values/ | grep -vE ':[0-9]+:[[:space:]]*#'; then
+            echo "::error::REMEDIATION_MODE=execute is not approved yet (C4b); keep dry-run"
+            exit 1
+          fi
+          if grep -nE '"(patch|update)"' deploy/helm/values/remediator.yaml | grep -vE '^[0-9]+:[[:space:]]*#'; then
+            echo "::error::write permissions for the remediator are not approved yet (C4b)"
+            exit 1
+          fi
+      - name: Remediator Role has no dangerous permissions
+        run: |
+          if grep -nE 'secrets|"\*"|"delete"|"deletecollection"|"create"|"escalate"|"bind"|"impersonate"|pods/exec|pods/attach' deploy/helm/values/remediator.yaml | grep -vE '^[0-9]+:[[:space:]]*#'; then
+            echo "::error::the remediator's Role must never allow secrets, wildcards, delete, create, exec, escalate, bind or impersonate"
+            exit 1
+          fi
       - uses: azure/setup-helm@v5
         with:
           version: v4.2.2       # same version as on the development PC
       - name: Lint and render incidentlens-service for each service
         run: |
-          for svc in orders payments inventory incident-manager investigator; do
+          for svc in orders payments inventory incident-manager investigator remediator; do
             echo "::group::$svc"
             helm lint deploy/helm/incidentlens-service -f deploy/helm/values/$svc.yaml
             helm template $svc deploy/helm/incidentlens-service -f deploy/helm/values/$svc.yaml -n incidentlens > /dev/null
@@ -193,7 +214,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [orders, payments, inventory, incident-manager, investigator]
+        service: [orders, payments, inventory, incident-manager, investigator, remediator]
     env:
       # Push only for a push event (main or a v* tag); pull requests just build and scan.
       PUBLISH: ${{ github.event_name == 'push' }}
@@ -306,7 +327,7 @@ jobs:
         run: |
           tag="sha-${GITHUB_SHA::7}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          for svc in orders payments inventory incident-manager investigator; do
+          for svc in orders payments inventory incident-manager investigator remediator; do
             sed -i -E "s/^(  tag: ).*/\1\"$tag\"/" "deploy/helm/values/$svc.yaml"
           done
           git diff
@@ -321,7 +342,7 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Deploy $TAG [orders, payments, inventory, incident-manager, investigator]" -m "Source commit: $GITHUB_SHA"
+          git commit -am "Deploy $TAG [orders, payments, inventory, incident-manager, investigator, remediator]" -m "Source commit: $GITHUB_SHA"
           # Someone may have merged meanwhile: rebase onto the latest main and retry.
           for attempt in 1 2 3; do
             if git pull --rebase origin main && git push origin HEAD:main; then

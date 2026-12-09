@@ -1,0 +1,69 @@
+# image-tags-check: skip until the first image is built (removed together with adding the Argo CD app)
+# Remediator (C4, Phase 6.2): carries out APPROVED remediations. Guide: docs/remediation.md
+# Image: built and pushed to GHCR by CI (.github/workflows/ci.yaml, docs/ci-cd.md).
+#
+# C4a: DRY RUN. Approved remediations are claimed, pre-checked and reported ("dry_run"), and
+# the Role below can only READ: even a bug could not change the cluster. C4b switches on
+# execution (REMEDIATION_MODE and `patch` on exactly these objects) after a separate review.
+image:
+  repository: ghcr.io/siddhiayare03/incidentlens-remediator
+  tag: "sha-15fb98d"
+port: 8006
+
+env:
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  TRACING_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://alloy.monitoring.svc:4318"
+  INCIDENT_MANAGER_URL: "http://incident-manager:8004"
+  TARGET_NAMESPACE: "incidentlens"
+  ARGOCD_NAMESPACE: "argocd"
+  # dry-run: check and report only (CI refuses anything else here until C4b is approved).
+  REMEDIATION_MODE: "dry-run"
+  # Propose a fix for new RCA reports whose cause has one (app/actions.py). A person approves.
+  AUTO_PROPOSE: "true"
+
+secretEnv:
+  # Same hand-made Secret as incident-manager's REMEDIATOR_TOKEN (docs/remediation.md). It can
+  # propose, claim and report; never approve. Optional: without it the pod starts, logs an
+  # error and does nothing.
+  REMEDIATOR_TOKEN:
+    secretName: remediator-token
+    key: token
+    optional: true
+  # The investigator's Discord channel and Secret (docs/investigator.md, "Discord messages").
+  DISCORD_WEBHOOK_URL:
+    secretName: investigator-discord
+    key: webhook-url
+    optional: true
+
+serviceAccount:
+  create: true
+  automountToken: true
+
+# READ-ONLY in C4a. `resourceNames` pins each rule to the allowlisted objects: the remediator
+# cannot even read other Deployments or Applications. Never here (CI checks): secrets, exec,
+# delete, create, wildcards. Pods have random names, so they can only be listed (read).
+rbac:
+  rules:
+    - apiGroups: ["apps"]
+      resources: ["deployments"]
+      resourceNames: ["orders", "payments", "inventory"]
+      verbs: ["get"]
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["list"]
+  otherNamespaces:
+    argocd:
+      - apiGroups: ["argoproj.io"]
+        resources: ["applications"]
+        resourceNames: ["orders", "payments", "inventory"]
+        verbs: ["get"]
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi

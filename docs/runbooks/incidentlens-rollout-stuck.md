@@ -74,6 +74,10 @@ git log -p -3 -- deploy/helm/values/$svc.yaml
 
 Don't delete the old pod to "unstick" the rollout: it is the one still serving users.
 
+**Suggested fix in Discord:** for a `bad_config` RCA the remediator proposes `sync_app`, which
+helps only in case 1 ([remediation.md](../remediation.md)). It refuses `restart_deployment` while
+a rollout is still in progress: a restart would pile a third version onto a stuck rollout.
+
 ## Verify
 
 ```powershell
