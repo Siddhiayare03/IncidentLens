@@ -10,7 +10,8 @@ Read-only towards the cluster. The one thing written anywhere is the report, to 
 import logging
 import time
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
+from uuid import UUID
 
 import httpx2 as httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -100,14 +101,23 @@ async def run_investigation(
     With LLM_PROVIDER set, `llm` holds the AI second opinion and `agreement` how it compares;
     the conclusion is always the rules'.
     """
-    start = time.perf_counter()
     try:
-        rca, _steps = await investigate(body.incident_id, settings=settings,
-                                        http=clients.http, kube=clients.kube, llm=llm)
+        return await investigate_and_store(body.incident_id, settings, clients, llm, trigger="manual")
     except IncidentNotFound:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Incident {body.incident_id} not found")
     except httpx.HTTPError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"incident-manager could not be read: {exc}") from exc
+
+
+async def investigate_and_store(incident_id: UUID, settings: Settings, clients: Clients,
+                                llm: LlmSetup, *, trigger: Literal["manual", "auto"]) -> InvestigationResult:
+    """Investigate one incident and store the report. Used by the API and by the 5.4 loop,
+    so both behave exactly alike. Raises IncidentNotFound / httpx.HTTPError like investigate().
+    """
+    start = time.perf_counter()
+    rca, _steps = await investigate(incident_id, settings=settings,
+                                    http=clients.http, kube=clients.kube, llm=llm)
+    rca = rca.model_copy(update={"trigger": trigger})
     INVESTIGATIONS.labels(rca.conclusion).inc()
     INVESTIGATION_DURATION.observe(time.perf_counter() - start)
     error = await store_report(rca, settings, clients.http)

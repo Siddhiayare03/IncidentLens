@@ -61,7 +61,7 @@ $pod  = kubectl --context kind-incidentlens -n incidentlens get pod -l app.kuber
 | 2:00 | [2. Break it](#2-break-it-200) | `chaos.ps1 -Action Start`, T0 |
 | 2:30 | [3. While Prometheus waits](#3-while-prometheus-waits-230) | Grafana, a log line in Loki, a trace in Tempo, GitOps |
 | ~5:30 | [4. Detection](#4-detection-530) | Alert, Discord message, incident |
-| 7:00 | [5. Investigation](#5-investigation-700) | RCA report: rules + fake AI second opinion |
+| 7:00 | [5. Investigation](#5-investigation-700) | Automatic RCA in Discord; the report: rules + fake AI second opinion |
 | 9:00 | [6. A human decides](#6-a-human-decides-900) | Acknowledge, note, recover |
 | 11:00 | [7. Recovery](#7-recovery-1100) | Alert clears, incident auto-resolves |
 | 12:30 | [8. Learning](#8-learning-1230) | Postmortem draft, statistics |
@@ -138,20 +138,34 @@ Expected: `severity sev1` (an outage-type alert on a tier-1 service), `status op
 
 ### 5. Investigation (7:00)
 
+Nobody starts it. About 30–60 s after the incident opened, the investigator has investigated it
+by itself ([5.4](investigator.md#automatic-investigation-54)): a **🔎 Automatic RCA** message
+appears in Discord under the alert. Read the stored report:
+
 ```powershell
-kubectl --context kind-incidentlens -n incidentlens exec $pod -- python -c "import httpx2; print(httpx2.post('http://localhost:8005/investigations', json={'incident_id': '$($inc.id)'}, timeout=60).text)" > rca.json
-$rca = Get-Content rca.json | ConvertFrom-Json
-$rca.summary; "method: $($rca.method)   agreement: $($rca.agreement)   stored: $($rca.stored)"
-$rca.root_cause | Format-List cause, confidence, triggered_by, supporting
-"ruled out: $($rca.ruled_out.cause -join ', ')"
+$rca = Invoke-RestMethod "$base/incidents/$($inc.id)/rca"
+$rca.summary
+"method: $($rca.method)   trigger: $($rca.report.trigger)   agreement: $($rca.report.agreement)"
+$rca.report.root_cause | Format-List cause, confidence, triggered_by, supporting
+"ruled out: $($rca.report.ruled_out.cause -join ', ')"
 ```
 
-Expected (about 1 s): `Probable root cause: bad_image ...` at 80–90 %,
-`method: rules-v1+llm-fake   agreement: agree   stored: True`, the evidence ids behind the
-cause, and the causes that were checked and ruled out.
+Expected: `Probable root cause: bad_image ...` at 80–90 %,
+`method: rules-v1+llm-fake   trigger: auto   agreement: agree`, the evidence ids behind the
+cause, and the causes that were checked and ruled out. (A 404 means it hasn't run yet: wait
+30 s and ask again.)
 
-> *Say:* the investigator collected evidence from Kubernetes (events, pod status), Prometheus,
-> Loki and Tempo, then checked every known cause against it. Each claim cites evidence by id.
+To show that it also works on request, investigate again by hand (this adds a newer report,
+`trigger: manual`, and posts nothing to Discord):
+
+```powershell
+kubectl --context kind-incidentlens -n incidentlens exec $pod -- python -c "import httpx2; print(httpx2.post('http://localhost:8005/investigations', json={'incident_id': '$($inc.id)'}, timeout=60).text)" > rca.json
+(Get-Content rca.json | ConvertFrom-Json).summary
+```
+
+> *Say:* nobody asked: the investigator noticed the new incident, collected evidence from
+> Kubernetes (events, pod status), Prometheus, Loki and Tempo, then checked every known cause
+> against it. Each claim cites evidence by id.
 > An AI second opinion runs next to the rules, here the free offline fake. Every AI claim must
 > cite real evidence or it is removed, and the rules' answer stays the official one. The
 > investigator only reads: it cannot change anything in the cluster.
@@ -178,7 +192,8 @@ auto-resolves the incident once all its alerts have cleared:
 (Invoke-RestMethod "$base/incidents/$($inc.id)").events | Format-Table at, kind, message, actor
 ```
 
-Expected timeline: `created`, `alert_firing`, `rca_attached` (actor `investigator`),
+Expected timeline: `created`, `alert_firing`, `rca_attached` (actor `investigator`; a second
+one if you re-ran it by hand),
 `status_changed` (acknowledged, actor `demo`), `note`, `alert_resolved`,
 `status_changed Auto-resolved: all alerts cleared`. Argo CD shows all 9 apps Synced again.
 
@@ -224,7 +239,7 @@ p90 and mean.
 
 ```powershell
 ./scripts/demo/preflight.ps1        # back to PASS (the alert may take a few minutes to clear)
-Remove-Item rca.json, postmortem-draft.md
+Remove-Item rca.json, postmortem-draft.md -ErrorAction SilentlyContinue   # rca.json exists only after a manual re-run
 ```
 
 Stop the three port-forwards with Ctrl+C. The demo incident stays in the history like any real
@@ -265,7 +280,7 @@ Said openly in the demo; each is a deliberate choice, not an oversight.
 |---|---|---|
 | Service calls | orders, payments and inventory don't call each other: each has its own API and database usage | Orders calling payments and inventory would show failures spreading between services, and traces across services. Not added: it changes every SLO baseline, chaos result and load-test number measured so far, and the demo should stay stable |
 | AI | The AI second opinion is the offline fake; the rules decide | A real model (Claude) is built in but off; enabling it costs money and needs approval (5.3 Stage B) |
-| Automation | An investigation is started by hand | Starting one automatically when an incident opens (5.4) |
+| Automation | Every new incident is investigated automatically, and the summary is posted to Discord (5.4) | Re-investigating when new alerts join an incident |
 | Remediation | A person fixes the problem | Allowlisted actions with approval, audit log and recovery check (Phase 6) |
 | Evaluation | Scored on 11 drills and incidents by hand ([investigator.md](investigator.md#measured-2026-12-09-kind-cluster)) | A labelled evaluation set with accuracy and false-positive rates (Phase 6) |
 | Network | A NetworkPolicy protects only PostgreSQL | Policies for every service |

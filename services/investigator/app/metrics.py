@@ -20,9 +20,16 @@ AI second opinion (5.3):
 - investigator_llm_duration_seconds{provider}: one AI call.
 - investigator_llm_agreement_total{agreement}: agree | disagree | llm_only | rules_only.
 - investigator_llm_removed_claims_total{provider}: claims the guard took out.
+
+Automatic investigation (5.4):
+- investigator_auto_investigations_total{result}: stored | failed | gave_up (after the last try).
+- investigator_auto_rounds_total{result}: loop rounds, ok | error (incident-manager unreadable).
+- investigator_auto_last_round_timestamp_seconds: when the loop last finished a round. If it
+  stops moving, the loop is stuck or dead.
+- investigator_discord_notifications_total{result}: sent | failed | disabled.
 """
 
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 
 REQUESTS = Counter(
     "http_requests",
@@ -107,4 +114,27 @@ LLM_REMOVED_CLAIMS = Counter(
     "investigator_llm_removed_claims",
     "AI claims removed by the guard (no evidence, invented evidence or numbers).",
     ["provider"],
+)
+
+AUTO_INVESTIGATIONS = Counter(
+    "investigator_auto_investigations",
+    "Automatic investigations (5.4), by result: stored, failed (will retry), gave_up.",
+    ["result"],
+)
+
+AUTO_ROUNDS = Counter(
+    "investigator_auto_rounds",
+    "Rounds of the automatic-investigation loop: ok, or error (incident-manager unreadable).",
+    ["result"],
+)
+
+AUTO_LAST_ROUND = Gauge(
+    "investigator_auto_last_round_timestamp_seconds",
+    "Unix time when the automatic-investigation loop last finished a round.",
+)
+
+DISCORD_NOTIFICATIONS = Counter(
+    "investigator_discord_notifications",
+    "Discord RCA messages: sent, failed (Discord refused or was unreachable), disabled (no URL).",
+    ["result"],
 )

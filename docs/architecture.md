@@ -152,7 +152,8 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 ## Investigator (Phase 5)
 
 ```
- POST /investigations ──► investigator :8005  (LangGraph workflow, app/graph.py)
+ POST /investigations ──┐
+ auto loop (5.4) ───────┴► investigator :8005  (LangGraph workflow, app/graph.py)
                             triage ─► collect ─► hypothesize ─► verify ─► decide ─┬──────────────► report
                               │          │                                          └► ask_ai ─► check_ai ┘
                               │          │                                  (5.3, LLM_PROVIDER: none | fake | anthropic)
@@ -181,6 +182,11 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
   that cites no evidence, invented evidence or invented numbers, and rejects an answer whose
   cause isn't grounded in abnormal evidence. The default provider is `none`; the kind cluster
   runs an offline `fake`; the paid Claude API (`anthropic`) is not enabled.
+- **Automatic investigation (5.4):** a reconcile loop inside the investigator asks
+  incident-manager every 30 s for new Alertmanager incidents without an RCA report, investigates
+  each once and posts a summary to Discord. Pull, not push: incident-manager doesn't know the
+  investigator exists, so recording incidents never depends on it. "Has a stored report" is the
+  record of what is done, which survives restarts and prevents duplicates.
 - The only pod with a Kubernetes API token; the chart gives every other pod none. See
   [investigator.md](investigator.md).
 

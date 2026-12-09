@@ -9,7 +9,8 @@ recent rollouts), **weighs possible causes** against it, and writes a **root cau
 - Deployed by: Argo CD, chart [`incidentlens-service`](../deploy/helm/incidentlens-service/) with
   [`values/investigator.yaml`](../deploy/helm/values/investigator.yaml)
 - **Read-only towards the cluster.** It never changes a pod, a deployment or an incident's
-  status. The one thing it writes is its report, to incident-manager (`POST /incidents/{id}/rca`).
+  status. It writes only its report, to incident-manager (`POST /incidents/{id}/rca`), and
+  since 5.4 a short summary of it to Discord.
 
 Phase 5 is built in steps:
 
@@ -17,8 +18,8 @@ Phase 5 is built in steps:
 |---|---|---|
 | 5.1 | Evidence collectors and `POST /investigations/evidence` | No |
 | 5.2 | A LangGraph workflow: hypotheses from rules, checked against the evidence, an RCA report saved to the incident (`POST /investigations`) | No |
-| **5.3** (this) | An AI second opinion on the same evidence (structured output, every claim cites evidence IDs, checked by code). **Stage A** (done): the whole framework with a free, offline fake. **Stage B** (needs approval, paid): the real Claude API | Stage A: fake only |
-| 5.4 | Automatic investigation of every new incident, Discord summary, chaos drills as test cases | Yes |
+| 5.3 | An AI second opinion on the same evidence (structured output, every claim cites evidence IDs, checked by code). **Stage A** (done): the whole framework with a free, offline fake. **Stage B** (needs approval, paid): the real Claude API | Stage A: fake only |
+| **5.4** (this) | [Automatic investigation](#automatic-investigation-54) of every new incident, a Discord summary | Rules + the fake |
 
 ## Concepts in plain English
 
@@ -369,12 +370,125 @@ change anyway), run one investigation with another script. It is offline and sto
 .\scripts\llm\show-prompt.ps1 -IncidentId <incident id> -FakeScript malformed           # rejected
 ```
 
+## Automatic investigation (5.4)
+
+Since 0.4.0 nobody has to start an investigation: about a minute after Alertmanager opens an
+incident, the investigator has investigated it, stored the RCA report with it and posted a
+short summary to the alerts' Discord channel. People still decide what to do.
+
+### How it works: a reconcile loop
+
+`app/auto.py` runs inside the investigator pod. Every 30 seconds it compares *what should be*
+(every new incident has an RCA report) with *what is*, and fixes the difference. Kubernetes
+controllers work the same way.
+
+```
+every 30 s:
+  GET /incidents?status=open&source=alertmanager   (and status=acknowledged)
+  for each incident, oldest first:
+     younger than 30 s?            -> wait: related alerts may still attach to it
+     older than 2 h?               -> leave it (e.g. still open after the PC was off)
+     already tried 3 times?        -> leave it (given up, logged once)
+     GET /incidents/{id}/rca
+        200 (has a report)         -> done; nothing to do
+        404 (no report yet)        -> investigate + store, exactly like POST /investigations
+                                      (trigger "auto"), then post the summary to Discord
+        error (can't tell)         -> try again next round
+```
+
+| Rule | Why |
+|---|---|
+| **Pull, not push** | incident-manager is unchanged and doesn't depend on the investigator: incidents are recorded even when the investigator is down, as CLAUDE.md asks ("the core works without AI") |
+| **"Has a report" = done** | That record is in incident-manager's database, so it survives a restart of the investigator. Re-sent alerts, restarts and manual runs never cause a second automatic investigation |
+| **Can't tell? Wait** | If incident-manager can't say whether a report exists, the incident waits a round: better a minute late than investigated twice |
+| **One Discord message** | Sent right after this loop stored the report, once, never retried. After a restart the report exists, so neither is repeated (the price: a message lost to a restart in that split second is not sent again) |
+| **30 s settle time** | One outage fires several alerts within seconds; they attach to the same incident first, so the investigation sees all of them |
+| **Only Alertmanager incidents** | Manual incidents are usually tests or notes |
+| **3 tries** | A failure (incident-manager down, report refused) is retried on the next rounds, then given up with an `ERROR` log and the metric `investigator_auto_investigations_total{result="gave_up"}` |
+| **No paid AI automatically** | Automatic runs never call a paid provider unless `AUTO_INVESTIGATION_ALLOW_PAID_AI=true` (CI rejects it in the values). With `LLM_PROVIDER=anthropic` every new incident would otherwise cost money with nobody asking. The free `fake` is used as configured |
+| **1 replica** | One loop. With two pods both loops could investigate the same incident at the same moment |
+| **Needs `RCA_TOKEN`** | Without stored reports there is no record of what is done, so the loop doesn't start (`ERROR` log) |
+
+Manual investigations (`POST /investigations`) work as before, and are marked `"trigger": "manual"`;
+the automatic ones `"trigger": "auto"` (stored inside the report). Re-investigating by hand
+adds a newer report, as before. Only automatic runs post to Discord.
+
+Settings (all have defaults; the cluster sets only the first):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AUTO_INVESTIGATION_ENABLED` | `false` (cluster: `true`) | The on/off switch: change it in the values file |
+| `AUTO_POLL_SECONDS` | 30 | How often incident-manager is asked |
+| `AUTO_SETTLE_SECONDS` | 30 | Wait after an incident opens |
+| `AUTO_MAX_AGE_MINUTES` | 120 | Older incidents are left alone |
+| `AUTO_MAX_ATTEMPTS` | 3 | Tries per incident |
+| `AUTO_INVESTIGATION_ALLOW_PAID_AI` | `false` | Never set it without approval |
+| `DISCORD_WEBHOOK_URL` | not set | From the Secret `investigator-discord`; not set = no Discord messages |
+
+### Discord messages
+
+```
+🔎 Automatic RCA · `orders` · incident `5f1c2d3e` · orders: image pull failing
+Probable root cause: bad_image (80 % confidence) - The new image can't be pulled
+<the report's one-paragraph summary>
+Method `rules-v1+llm-fake` · AI second opinion agrees · advice only: a person decides what to do.
+Full report: `GET /incidents/5f1c2d3e-.../rca`
+```
+
+- **The same channel as the alerts**, so the RCA appears right under the 🔴 alert.
+- **Can't ping anyone:** `allowed_mentions` is empty, so an `@everyone` in evidence text stays text.
+- **Max 2000 characters** (Discord's limit); long summaries are cut.
+- **Never breaks an investigation:** Discord down, slow or refusing only counts as
+  `investigator_discord_notifications_total{result="failed"}` and a `WARNING` log line.
+- **The URL is a secret** (whoever has it can post to the channel). It lives only in the Secret;
+  `SecretStr` hides it in the settings, and errors are logged without it (httpx puts the URL in
+  its error messages, so only the error type and HTTP status are logged). A value that isn't a
+  `https://discord.com/api/webhooks/...` URL is ignored with a warning that doesn't repeat it.
+
+**Create the Secret (once per cluster).** It copies the URL from Alertmanager's Secret in
+`monitoring` (a pod can only read Secrets in its own namespace). The value is never shown: it is
+copied in its stored (base64) form straight into the new Secret.
+
+```powershell
+$b64 = kubectl --context kind-incidentlens -n monitoring get secret alertmanager-discord -o jsonpath='{.data.webhook-url}'
+@"
+apiVersion: v1
+kind: Secret
+metadata:
+  name: investigator-discord
+  namespace: incidentlens
+type: Opaque
+data:
+  webhook-url: $b64
+"@ | kubectl --context kind-incidentlens create -f -
+Remove-Variable b64
+kubectl --context kind-incidentlens -n incidentlens describe secret investigator-discord   # shows the key and its size only
+kubectl --context kind-incidentlens -n incidentlens rollout restart deployment/investigator
+```
+
+Expected: `secret/investigator-discord created`, then `webhook-url: <N> bytes`. The restart
+makes the pod read the new Secret (the variable is read at start-up). `create` instead of
+`apply`: `apply` would also copy the value into an annotation on the object. If the Discord
+webhook is ever replaced, delete and re-create both Secrets.
+
+### Watch it
+
+```powershell
+# The loop's log lines
+kubectl --context kind-incidentlens -n incidentlens logs deploy/investigator | Select-String 'Automatic|Discord'
+# The newest report of an incident, and who started it
+(kubectl --context kind-incidentlens get --raw "/api/v1/namespaces/incidentlens/services/incident-manager:8004/proxy/incidents/<id>/rca" | ConvertFrom-Json).report.trigger
+```
+
+On start-up the log says `Automatic investigation on: every 30.0s, ...; Discord on; AI fake`.
+
 ## Security
 
 | Rule | How |
 |---|---|
 | Read-only towards the cluster | The Role allows `get`, `list` on pods, events, deployments, replicasets, statefulsets; nothing else. Collecting sends only `GET`; the one write is the report to incident-manager (tests check both) |
 | A token for the one write | incident-manager accepts reports only with the RCA token (its own, not the Alertmanager webhook's). It can store a report and nothing else: no status changes |
+| Discord (5.4) | Only to a `https://discord.com/api/webhooks/` URL from a Secret; no mentions possible; the URL is never logged ([Discord messages](#discord-messages)). The automatic loop never acts on the cluster and never uses a paid AI without a separate setting |
 | No data leaving (Stage A) | The AI default is `none` and the cluster runs the offline `fake`: no request goes to Anthropic. `LANGSMITH_TRACING=false` (Dockerfile and values) keeps LangGraph from sending runs to LangSmith, a hosted service. CI fails if `LLM_PROVIDER: anthropic` or a key is committed to the values |
 | The AI can't act | No tools, one request, answer checked by the guard; the conclusion stays the rules'. Secrets are hidden again before a request is built ([AI second opinion](#ai-second-opinion-53)) |
 | One namespace | A Role (namespaced), not a ClusterRole: it can't see `monitoring`, `argocd` or `kube-system` |
@@ -468,7 +582,7 @@ then open http://localhost:8005/docs → `POST /investigations` → *Try it out*
 cd services\investigator
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
-pytest                                   # 224 tests, no cluster, no API key (a fake world answers)
+pytest                                   # 254 tests, no cluster, no API key (a fake world answers)
 copy .env.example .env                   # points every source at localhost
 
 # In separate windows:
@@ -502,6 +616,10 @@ the code could read more than in the cluster. The code only ever sends `GET` req
 | `investigator_llm_tokens_total{provider, direction}` | Tokens in / out (estimated for the fake) |
 | `investigator_llm_cost_usd_total{provider}` | Estimated AI spend (always 0 for the fake) |
 | `investigator_llm_duration_seconds{provider}` | One AI call |
+| `investigator_auto_investigations_total{result}` | Automatic runs: `stored`, `failed` (retried), `gave_up` |
+| `investigator_auto_rounds_total{result}` | Loop rounds: `ok`, or `error` (incident-manager unreadable) |
+| `investigator_auto_last_round_timestamp_seconds` | When the loop last finished a round: if it stops moving, the loop is stuck |
+| `investigator_discord_notifications_total{result}` | Discord messages: `sent`, `failed`, `disabled` |
 
 Plus the usual `http_requests_total` / `http_request_duration_seconds`, logs in Loki and traces in Tempo.
 

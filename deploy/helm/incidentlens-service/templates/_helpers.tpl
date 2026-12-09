@@ -41,6 +41,9 @@ env:
       secretKeyRef:
         name: {{ required (printf "secretEnv.%s.secretName is required" $name) $ref.secretName }}
         key: {{ required (printf "secretEnv.%s.key is required" $name) $ref.key }}
+        {{- if $ref.optional }}
+        optional: true
+        {{- end }}
 {{- end }}
 {{- end -}}
 {{- end -}}

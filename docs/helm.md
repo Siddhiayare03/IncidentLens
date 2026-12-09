@@ -44,6 +44,14 @@ Added in Milestone 5.1 (chart 0.6.0), for the [investigator](investigator.md):
 | `serviceAccount.automountToken` | Puts the API token into the pod. **Default `false` for every service**: a pod that never calls the Kubernetes API shouldn't carry a token an attacker could steal. Chart 0.6.0 therefore restarts every service once | `true` |
 | `rbac.rules` | A **Role** (this namespace only, never cluster-wide) with these rules, bound to the ServiceAccount. Keep it read-only | `get`, `list` on pods, events, deployments, replicasets, statefulsets |
 
+Added in Milestone 5.4 (chart 0.7.0):
+
+| Value | What it does | Example (`values/investigator.yaml`) |
+|---|---|---|
+| `secretEnv.<NAME>.optional` | `true`: the pod starts even if the Secret doesn't exist; the variable is then simply not set. Only for features that can be switched off; a required password must stay required, so a missing Secret is noticed at once | `DISCORD_WEBHOOK_URL: {secretName: investigator-discord, key: webhook-url, optional: true}` |
+
+Chart 0.7.0 renders exactly the same objects as 0.6.0 for every service that doesn't use the new value, apart from the `helm.sh/chart` label (checked with `helm template` before and after). That label is on the pods, so each service restarts once.
+
 ## Files
 
 | File | Purpose |

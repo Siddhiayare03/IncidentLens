@@ -25,6 +25,10 @@ env:
   # "anthropic" (paid) is NOT enabled here: it needs Stage B approval and a key Secret.
   LLM_PROVIDER: "fake"
   LLM_FAKE_SCRIPT: "auto"
+  # Automatic investigation (5.4): every new Alertmanager incident is investigated once, about
+  # 30 s after it opens, and the summary is posted to Discord. docs/investigator.md,
+  # "Automatic investigation". Automatic runs never use a paid AI (CI rejects the setting here).
+  AUTO_INVESTIGATION_ENABLED: "true"
 
 # The token for POST /incidents/{id}/rca. Same hand-made Secret as incident-manager's RCA_TOKEN
 # (both run in this namespace). Never in Git: docs/investigator.md, "Create the RCA token".
@@ -32,6 +36,13 @@ secretEnv:
   RCA_TOKEN:
     secretName: investigator-rca-token
     key: token
+  # The Discord channel's webhook URL (the same channel as the alerts), from a hand-made
+  # Secret: docs/investigator.md, "Discord messages". Optional: without the Secret the pod
+  # still starts and simply posts nothing.
+  DISCORD_WEBHOOK_URL:
+    secretName: investigator-discord
+    key: webhook-url
+    optional: true
 
 # It is the only service that calls the Kubernetes API, so the only one with a token.
 serviceAccount:

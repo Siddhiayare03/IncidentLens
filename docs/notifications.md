@@ -4,6 +4,12 @@ This guide covers how IncidentLens alerts reach people: **Alertmanager** posts e
 
 Alerts themselves (what each one means, how to test them) are in [alerts.md](alerts.md).
 
+Since Milestone 5.4 a second sender posts to the same channel: the **investigator**, a 🔎
+*Automatic RCA* message under each new incident's alert, with the probable cause. It uses its
+own copy of the webhook URL (Secret `investigator-discord` in the `incidentlens` namespace):
+[investigator.md, Discord messages](investigator.md#discord-messages). If the Discord webhook is
+replaced, update both Secrets.
+
 ## Concepts in plain English
 
 | Term | Meaning |

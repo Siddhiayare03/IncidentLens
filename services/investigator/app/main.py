@@ -8,22 +8,27 @@ Run locally (from services/investigator), with port-forwards and `kubectl proxy`
     uvicorn app.main:app --port 8005 --reload
 """
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import httpx2 as httpx
 from fastapi import FastAPI, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from app.auto import AutoInvestigator
 from app.collectors.kubernetes import kube_client_options
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.llm.client import build_llm
 from app.logging_config import setup_logging
 from app.middleware import RequestMiddleware
 from app.models import HealthResponse, ReadyResponse
+from app.notify import DiscordNotifier
 from app.routes import Clients, router
 from app.tracing import configure_tracing, instrument_app
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
 setup_logging(settings.log_level, settings.log_format, settings.service_name)
@@ -41,10 +46,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ):
         app.state.clients = Clients(http=http, kube=kube)
         app.state.llm = llm
+        loop = start_auto_investigation(settings, app.state.clients, llm)
         try:
             yield
         finally:
+            if loop is not None:
+                loop.cancel()
+                with suppress(asyncio.CancelledError):
+                    await loop
             await llm.aclose()
+
+
+def start_auto_investigation(settings: Settings, clients: Clients, llm) -> asyncio.Task | None:
+    """Start the 5.4 loop (app/auto.py) in the background, if it is switched on and can work."""
+    if not settings.auto_investigation_enabled:
+        logger.info("Automatic investigation is off (AUTO_INVESTIGATION_ENABLED=false)")
+        return None
+    if settings.rca_token is None:
+        # Without storing reports there is no record of what was investigated: every round
+        # would investigate (and post to Discord) again. So: don't start.
+        logger.error("Automatic investigation NOT started: RCA_TOKEN is not set")
+        return None
+    if settings._discord_url_rejected:
+        logger.warning("DISCORD_WEBHOOK_URL is not a Discord webhook URL "
+                       "(https://discord.com/api/webhooks/...): ignored, no Discord messages")
+    notifier = DiscordNotifier(settings.discord_webhook_url, clients.http)
+    return asyncio.create_task(AutoInvestigator(settings, clients, llm, notifier).run_forever(),
+                               name="auto-investigation")
 
 
 app = FastAPI(
