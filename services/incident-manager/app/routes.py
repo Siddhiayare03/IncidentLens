@@ -78,10 +78,17 @@ def list_incidents(
 @router.get("/stats", response_model=IncidentStats)
 def incident_stats(
     session: SessionDep,
+    settings: Annotated[Settings, Depends(get_settings)],
     days: Annotated[int, Query(ge=1, le=365, description="Look back this many days")] = 7,
+    include_excluded: Annotated[bool, Query(
+        description="Raw numbers: ignore the configured exclusions (STATS_EXCLUSIONS)")] = False,
 ) -> dict:
-    """Counts and MTTD / MTTA / MTTR over incidents created in the last `days` days."""
-    return incidents.incident_stats(session, days)
+    """Counts and MTTD / MTTA / MTTR (mean, median, p90, max) over the last `days` days.
+
+    Incidents listed in STATS_EXCLUSIONS (tests, broken timestamps) are left out and listed
+    under `excluded` with their reason; the incidents themselves are not changed.
+    """
+    return incidents.incident_stats(session, days, settings.stats_exclusions, include_excluded)
 
 
 @router.get("/{incident_id}", response_model=IncidentDetail)

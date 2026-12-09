@@ -1,0 +1,290 @@
+<#
+.SYNOPSIS
+    Read-only health check of the whole IncidentLens demo environment. Run it before a demo.
+
+.DESCRIPTION
+    Checks, in order: the kube context, the 9 Argo CD apps, the deployed image tags, the pods,
+    Prometheus (targets, rules, firing alerts), Alertmanager, Grafana, Loki, Tempo, the
+    incident-manager, the investigator (LLM_PROVIDER must be fake) and the required Secrets.
+    Every line ends as PASS, WARN or FAIL.
+
+    READ-ONLY: it only uses `kubectl get` (including `get --raw` GET requests through the API
+    server's service proxy, so no port-forward is needed) and `git ls-remote` / `git show`.
+    It never changes the cluster or your checkout, prints no Secret values (Secrets are checked
+    by name only), and only ever talks to the context kind-incidentlens.
+
+    Exit code: 0 when nothing FAILed (WARNs allowed), 1 otherwise.
+    Guide: docs/demo.md.
+
+.PARAMETER SkipRemote
+    Don't ask GitHub for the newest commit on main (offline). Argo CD revisions are then
+    compared with your local HEAD instead.
+
+.EXAMPLE
+    ./scripts/demo/preflight.ps1
+    ./scripts/demo/preflight.ps1 -SkipRemote
+#>
+[CmdletBinding()]
+param(
+    [switch]$SkipRemote
+)
+
+$ErrorActionPreference = 'Stop'
+$Context = 'kind-incidentlens'
+$Repo = (Resolve-Path "$PSScriptRoot/../..").Path
+
+$Apps = @('incidentlens-root', 'orders', 'payments', 'inventory', 'incident-manager',
+          'investigator', 'postgres', 'traffic', 'incidentlens-monitoring')
+$Services = @('orders', 'payments', 'inventory', 'incident-manager', 'investigator')
+# Services that always receive traffic (from the traffic generator), so they always have logs and traces.
+$BusyServices = @('orders', 'payments', 'inventory')
+$RequiredSecrets = [ordered]@{
+    'incidentlens' = @('postgres-credentials', 'orders-db-credentials', 'incident-manager-webhook', 'investigator-rca-token')
+    'monitoring'   = @('alertmanager-discord', 'incident-manager-webhook', 'grafana-admin')
+}
+
+$Results = [System.Collections.Generic.List[object]]::new()
+
+function Add-Result([string]$Area, [ValidateSet('PASS', 'WARN', 'FAIL')][string]$Status, [string]$Detail) {
+    $Results.Add([pscustomobject]@{ Status = $Status; Area = $Area; Detail = $Detail })
+    $colour = @{ PASS = 'Green'; WARN = 'Yellow'; FAIL = 'Red' }[$Status]
+    Write-Host ('{0,-5} ' -f $Status) -ForegroundColor $colour -NoNewline
+    Write-Host ('{0,-17} {1}' -f $Area, $Detail)
+}
+
+function Invoke-Check([string]$Area, [scriptblock]$Body) {
+    # A check that throws (cluster unreachable, API error) is a FAIL, and the next check still runs.
+    try { & $Body } catch { Add-Result $Area 'FAIL' $_.Exception.Message }
+}
+
+function Get-Kube {
+    # kubectl get ..., always against the local cluster, parsed from JSON.
+    $out = & kubectl --context $Context get @args -o json 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "kubectl get $($args -join ' '): $out" }
+    ($out -join "`n") | ConvertFrom-Json -Depth 100
+}
+
+function Get-ServiceApi([string]$Namespace, [string]$Service, [int]$Port, [string]$Path) {
+    # A GET request to a Service, through the API server's proxy (kubectl get --raw is GET-only).
+    $url = "/api/v1/namespaces/$Namespace/services/${Service}:$Port/proxy$Path"
+    $out = & kubectl --context $Context get --raw $url 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "GET $Service$Path failed: $out" }
+    $text = $out -join "`n"
+    try { $text | ConvertFrom-Json -Depth 100 } catch { $text }
+}
+
+function Get-PromQuery([string]$Query) {
+    $q = [uri]::EscapeDataString($Query)
+    (Get-ServiceApi 'monitoring' 'monitoring-kube-prometheus-prometheus' 9090 "/api/v1/query?query=$q").data.result
+}
+
+function Get-ValuesTag([string]$Revision, [string]$Service) {
+    # The image tag Git says should run: deploy/helm/values/<service>.yaml at that commit.
+    $yaml = & git -C $Repo show "${Revision}:deploy/helm/values/$Service.yaml" 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $m = [regex]::Match(($yaml -join "`n"), '(?m)^image:\s*\n(?:\s+.*\n)*?\s+tag:\s*"?([^"\s]+)"?')
+    if ($m.Success) { $m.Groups[1].Value } else { $null }
+}
+
+Write-Host "IncidentLens preflight ($(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) - read-only, context $Context`n"
+
+# 1. Kube context: it exists and the cluster answers.
+Invoke-Check 'Context' {
+    $nodes = Get-Kube nodes
+    $notReady = @($nodes.items | Where-Object { ($_.status.conditions | Where-Object type -eq 'Ready').status -ne 'True' })
+    if ($notReady.Count) { Add-Result 'Context' 'FAIL' "node(s) not Ready: $($notReady.metadata.name -join ', ')" }
+    else { Add-Result 'Context' 'PASS' "$Context reachable, $($nodes.items.Count) node(s) Ready" }
+    $current = & kubectl config current-context 2>$null
+    if ($current -ne $Context) {
+        Add-Result 'Context' 'WARN' "your current context is '$current'; this script still only uses $Context, but type --context $Context in manual commands"
+    }
+}
+
+# 2. Git: which commit should be deployed?
+$Target = $null
+Invoke-Check 'Git' {
+    $localHead = (& git -C $Repo rev-parse HEAD).Trim()
+    if ($SkipRemote) {
+        $script:Target = $localHead
+        Add-Result 'Git' 'WARN' "-SkipRemote: comparing with your local HEAD $($localHead.Substring(0,7)), not GitHub"
+        return
+    }
+    $remote = & git -C $Repo ls-remote origin refs/heads/main 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not $remote) { throw "git ls-remote failed (offline? try -SkipRemote): $remote" }
+    $script:Target = ((-split ($remote | Select-Object -First 1))[0]).Trim()
+    if ($localHead -eq $Target) { Add-Result 'Git' 'PASS' "origin/main is $($Target.Substring(0,7)); your checkout is at it" }
+    else { Add-Result 'Git' 'WARN' "origin/main is $($Target.Substring(0,7)) but your checkout is at $($localHead.Substring(0,7)): run git pull (image tags are read from your checkout)" }
+}
+
+# 3. Argo CD: all 9 apps Synced, Healthy and at the target commit.
+Invoke-Check 'Argo CD' {
+    $live = @{}
+    foreach ($a in (Get-Kube applications -n argocd).items) { $live[$a.metadata.name] = $a }
+    foreach ($name in $Apps) {
+        $a = $live[$name]
+        if (-not $a) { Add-Result 'Argo CD' 'FAIL' "$name : application missing"; continue }
+        $sync = $a.status.sync.status; $health = $a.status.health.status
+        $rev = "$($a.status.sync.revision)"
+        $conditions = @($a.status.conditions | ForEach-Object { "$($_.type): $($_.message)" })
+        $short = if ($rev.Length -ge 7) { $rev.Substring(0, 7) } else { $rev }
+        if ($health -in @('Degraded', 'Missing')) {
+            Add-Result 'Argo CD' 'FAIL' "$name : $sync / $health $($conditions -join '; ')"
+        } elseif ($sync -ne 'Synced' -or $health -ne 'Healthy') {
+            $why = if ($conditions) { $conditions[0] } else { 'see: kubectl --context kind-incidentlens -n argocd describe application ' + $name }
+            if ($why.Length -gt 160) { $why = $why.Substring(0, 160) + '...' }
+            Add-Result 'Argo CD' 'WARN' "$name : $sync / $health - $why"
+        } elseif ($Target -and $rev -ne $Target) {
+            Add-Result 'Argo CD' 'WARN' "$name : Synced / Healthy but at $short, not $($Target.Substring(0,7)) yet (run scripts/gitops/wait-for-deploy.ps1)"
+        } else {
+            Add-Result 'Argo CD' 'PASS' "$name : Synced / Healthy @ $short"
+        }
+    }
+}
+
+# 4. Images: each Deployment runs the tag from Git, and the rollout has finished.
+Invoke-Check 'Images' {
+    foreach ($svc in $Services) {
+        $d = Get-Kube deployment $svc -n incidentlens
+        $image = $d.spec.template.spec.containers[0].image
+        $tag = ($image -split ':')[-1]
+        $want = Get-ValuesTag 'HEAD' $svc
+        $s = $d.status
+        $rolledOut = ($s.observedGeneration -ge $d.metadata.generation) -and
+                     ($s.updatedReplicas -eq $d.spec.replicas) -and ($s.readyReplicas -eq $d.spec.replicas) -and
+                     (-not $s.unavailableReplicas)
+        if (-not $want) { Add-Result 'Images' 'WARN' "$svc : runs $tag; could not read the tag from deploy/helm/values/$svc.yaml" }
+        elseif ($tag -ne $want) { Add-Result 'Images' 'WARN' "$svc : runs $tag, Git says $want (deploy still in progress?)" }
+        elseif (-not $rolledOut) { Add-Result 'Images' 'WARN' "$svc : $tag, rollout not finished ($($s.readyReplicas)/$($d.spec.replicas) ready)" }
+        else { Add-Result 'Images' 'PASS' "$svc : $tag ($($s.readyReplicas)/$($d.spec.replicas) ready)" }
+    }
+}
+
+# 5. Pods: every pod in the three namespaces is Ready (or a finished Job).
+Invoke-Check 'Pods' {
+    foreach ($ns in @('incidentlens', 'monitoring', 'argocd')) {
+        $pods = @((Get-Kube pods -n $ns).items)
+        $bad = @($pods | Where-Object {
+            $_.status.phase -ne 'Succeeded' -and
+            ($_.status.phase -ne 'Running' -or @($_.status.containerStatuses | Where-Object { -not $_.ready }).Count)
+        })
+        if ($bad.Count) {
+            $list = ($bad | ForEach-Object { "$($_.metadata.name) ($($_.status.phase))" }) -join ', '
+            Add-Result 'Pods' 'FAIL' "$ns : not ready: $list"
+        } else { Add-Result 'Pods' 'PASS' "$ns : $($pods.Count) pods ready" }
+    }
+}
+
+# 6. Prometheus: scrape targets up, rules healthy, nothing firing except Watchdog.
+Invoke-Check 'Prometheus' {
+    $targets = (Get-ServiceApi 'monitoring' 'monitoring-kube-prometheus-prometheus' 9090 '/api/v1/targets?state=active').data.activeTargets
+    $down = @($targets | Where-Object health -ne 'up')
+    if ($down.Count) {
+        $list = ($down | ForEach-Object { "$($_.labels.job)/$($_.labels.instance)" } | Select-Object -Unique) -join ', '
+        Add-Result 'Prometheus' 'WARN' "$($down.Count) of $($targets.Count) targets down: $list"
+    } else { Add-Result 'Prometheus' 'PASS' "$($targets.Count) scrape targets up" }
+
+    $groups = (Get-ServiceApi 'monitoring' 'monitoring-kube-prometheus-prometheus' 9090 '/api/v1/rules').data.groups
+    $rules = @($groups | ForEach-Object { $_.rules })
+    $unhealthy = @($rules | Where-Object health -ne 'ok')
+    if ($unhealthy.Count) { Add-Result 'Prometheus' 'WARN' "$($unhealthy.Count) of $($rules.Count) rules failing: $(($unhealthy.name | Select-Object -Unique) -join ', ')" }
+    else { Add-Result 'Prometheus' 'PASS' "$($rules.Count) rules evaluated, 0 failing" }
+
+    $alerts = (Get-ServiceApi 'monitoring' 'monitoring-kube-prometheus-prometheus' 9090 '/api/v1/alerts').data.alerts
+    $firing = @($alerts | Where-Object { $_.state -eq 'firing' -and $_.labels.alertname -ne 'Watchdog' })
+    $pending = @($alerts | Where-Object { $_.state -eq 'pending' })
+    if ($firing.Count) {
+        $list = ($firing | ForEach-Object { "$($_.labels.alertname)$(if ($_.labels.service) { "[$($_.labels.service)]" })" } | Select-Object -Unique) -join ', '
+        Add-Result 'Prometheus' 'WARN' "alerts firing: $list (start the demo once they have resolved)"
+    } elseif ($pending.Count) {
+        Add-Result 'Prometheus' 'WARN' "no alerts firing, but pending: $(($pending.labels.alertname | Select-Object -Unique) -join ', ')"
+    } else { Add-Result 'Prometheus' 'PASS' 'only Watchdog firing (the always-on heartbeat)' }
+}
+
+# 7. Alertmanager: up, and no notification (Discord, incident webhook) failed in the last hour.
+Invoke-Check 'Alertmanager' {
+    $status = Get-ServiceApi 'monitoring' 'monitoring-kube-prometheus-alertmanager' 9093 '/api/v2/status'
+    $failed = Get-PromQuery 'sum by (integration) (increase(alertmanager_notifications_failed_total[1h]))'
+    $bad = @($failed | Where-Object { [double]$_.value[1] -gt 0 })
+    if ($bad.Count) {
+        $list = ($bad | ForEach-Object { "$($_.metric.integration)=$([math]::Round([double]$_.value[1]))" }) -join ', '
+        Add-Result 'Alertmanager' 'WARN' "notifications failed in the last hour: $list (see docs/notifications.md)"
+    } else { Add-Result 'Alertmanager' 'PASS' "up since $($status.uptime); 0 failed notifications in the last hour" }
+}
+
+# 8. Grafana.
+Invoke-Check 'Grafana' {
+    $h = Get-ServiceApi 'monitoring' 'monitoring-grafana' 80 '/api/health'
+    if ($h.database -eq 'ok') { Add-Result 'Grafana' 'PASS' "version $($h.version), database ok" }
+    else { Add-Result 'Grafana' 'FAIL' "database: $($h.database)" }
+}
+
+# 9. Loki: recent log lines for the services that receive traffic.
+Invoke-Check 'Loki' {
+    $q = [uri]::EscapeDataString('sum by (app) (count_over_time({namespace="incidentlens"}[10m]))')
+    $r = (Get-ServiceApi 'monitoring' 'loki' 3100 "/loki/api/v1/query?query=$q").data.result
+    $counts = @{}
+    foreach ($x in $r) { $counts[$x.metric.app] = [int]$x.value[1] }
+    $missing = @($BusyServices | Where-Object { -not $counts[$_] })
+    $summary = ($counts.Keys | Sort-Object | ForEach-Object { "$_=$($counts[$_])" }) -join ', '
+    if ($missing.Count) { Add-Result 'Loki' 'WARN' "no logs in 10 min from: $($missing -join ', ') (is the traffic app running?). Seen: $summary" }
+    else { Add-Result 'Loki' 'PASS' "log lines in the last 10 min: $summary" }
+}
+
+# 10. Tempo: recent traces from the services that receive traffic.
+Invoke-Check 'Tempo' {
+    $end = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $start = $end - 900
+    $r = Get-ServiceApi 'monitoring' 'tempo' 3200 "/api/search?limit=200&start=$start&end=$end"
+    $seen = @($r.traces | ForEach-Object rootServiceName | Select-Object -Unique | Sort-Object)
+    $missing = @($BusyServices | Where-Object { $_ -notin $seen })
+    if ($missing.Count) { Add-Result 'Tempo' 'WARN' "no traces in 15 min from: $($missing -join ', '). Seen: $($seen -join ', ')" }
+    else { Add-Result 'Tempo' 'PASS' "traces in the last 15 min from: $($seen -join ', ')" }
+}
+
+# 11. incident-manager: healthy, and no incident left open from an earlier drill.
+Invoke-Check 'incident-manager' {
+    $h = Get-ServiceApi 'incidentlens' 'incident-manager' 8004 '/health'
+    if ($h.status -ne 'ok') { Add-Result 'incident-manager' 'FAIL' "health: $($h.status)"; return }
+    $s = Get-ServiceApi 'incidentlens' 'incident-manager' 8004 '/incidents/stats?days=30'
+    $open = 0
+    foreach ($state in @('open', 'acknowledged')) { if ($s.by_status.$state) { $open += $s.by_status.$state } }
+    $mttr = $s.mttr
+    $median = if ($null -ne $mttr.median_seconds) { "median $([math]::Round($mttr.median_seconds / 60, 1)) min, " } else { '' }
+    $excluded = if ($null -ne $s.excluded) { ", $(@($s.excluded).Count) excluded from stats" } else { '' }
+    $detail = "v$($h.version); 30 days: $($s.total) incidents$excluded; MTTR ${median}mean $([math]::Round($mttr.mean_seconds / 60, 1)) min"
+    if ($open) { Add-Result 'incident-manager' 'WARN' "$detail; $open still open/acknowledged (resolve them before the demo)" }
+    else { Add-Result 'incident-manager' 'PASS' "$detail; none open" }
+}
+
+# 12. investigator: healthy and using the free fake AI (no paid API calls).
+Invoke-Check 'investigator' {
+    $h = Get-ServiceApi 'incidentlens' 'investigator' 8005 '/health'
+    $d = Get-Kube deployment investigator -n incidentlens
+    $vars = @{}
+    foreach ($e in $d.spec.template.spec.containers[0].env) { $vars[$e.name] = $e.value }
+    $provider = if ($vars.ContainsKey('LLM_PROVIDER')) { $vars['LLM_PROVIDER'] } else { 'none' }
+    if ($h.status -ne 'ok') { Add-Result 'investigator' 'FAIL' "health: $($h.status)" }
+    elseif ($provider -eq 'anthropic' -or $vars.ContainsKey('ANTHROPIC_API_KEY')) {
+        Add-Result 'investigator' 'FAIL' "LLM_PROVIDER=$provider - paid AI is configured; the demo must use fake"
+    } elseif ($provider -ne 'fake') { Add-Result 'investigator' 'WARN' "v$($h.version), LLM_PROVIDER=$provider (the demo expects fake)" }
+    else { Add-Result 'investigator' 'PASS' "v$($h.version), LLM_PROVIDER=fake (no paid API calls)" }
+}
+
+# 13. Secrets: they exist (names only - values are never read or printed).
+Invoke-Check 'Secrets' {
+    foreach ($ns in $RequiredSecrets.Keys) {
+        $names = & kubectl --context $Context -n $ns get secrets -o 'custom-columns=NAME:.metadata.name' --no-headers 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "listing secrets in $ns failed: $names" }
+        $missing = @($RequiredSecrets[$ns] | Where-Object { $_ -notin $names })
+        if ($missing.Count) { Add-Result 'Secrets' 'FAIL' "$ns : missing $($missing -join ', ') (see docs/demo.md, 'If the preflight fails')" }
+        else { Add-Result 'Secrets' 'PASS' "$ns : $($RequiredSecrets[$ns] -join ', ')" }
+    }
+}
+
+$counts = $Results | Group-Object Status -AsHashTable -AsString
+$pass = if ($counts -and $counts['PASS']) { $counts['PASS'].Count } else { 0 }
+$warn = if ($counts -and $counts['WARN']) { $counts['WARN'].Count } else { 0 }
+$fail = if ($counts -and $counts['FAIL']) { $counts['FAIL'].Count } else { 0 }
+Write-Host ''
+if ($fail) { Write-Host "RESULT: FAIL - $pass pass, $warn warn, $fail fail. Fix the FAIL lines before the demo." -ForegroundColor Red; exit 1 }
+elseif ($warn) { Write-Host "RESULT: WARN - $pass pass, $warn warn. The demo can run; read the WARN lines." -ForegroundColor Yellow; exit 0 }
+else { Write-Host "RESULT: PASS - all $pass checks passed. Ready for the demo." -ForegroundColor Green; exit 0 }

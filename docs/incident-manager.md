@@ -239,12 +239,62 @@ incident is auto-resolved. (amtool may print a warning about a "new parser": har
 
 - `detected_at` = the earliest alert's start time (when Prometheus declared the problem).
 - `started_at` = when the problem really began. For alert incidents it starts equal to `detected_at`, so **MTTD is 0 until someone corrects it**: Prometheus only fires after an alert's `for:` time, and doesn't say when the problem really began. Correct it when you find the real start (logs, deploy time): `PATCH /incidents/{id}` with `{"started_at": "..."}`; it must not be after `detected_at`. In Milestone 4.6 the chaos tests set it to the exact moment the fault was injected, which makes MTTD meaningful.
-- `GET /incidents/stats?days=7` returns count, mean and max for each, over incidents created in the last N days, plus counts by status, severity and source.
-- Prometheus: `incident_time_to_resolve_seconds{severity}` (histogram, observed whenever an incident is resolved) and `incidents_active{severity}` (open + acknowledged, read from the database at each scrape). The **IncidentLens: SLOs and error budgets** dashboard has an "Incidents" row with both plus the webhook actions.
+- `GET /incidents/stats?days=7` returns, for each, the count, mean, **median**, **p90** and max (since 0.9.0: median and p90), over incidents created in the last N days, plus counts by status, severity and source. Incidents listed in `STATS_EXCLUSIONS` are left out ([below](#excluding-incidents-from-the-statistics)); `?include_excluded=true` gives the raw numbers.
+- **Why median and p90:** a mean is pulled up by one long incident. In the cluster, one incident whose resolve was lost overnight (22.8 h) made the 30-day MTTR mean 111 minutes while the typical incident recovered in under 10. The median says what is typical, p90 how bad the slow ones get. They are computed in PostgreSQL (`percentile_cont`), so they are exact.
+- Prometheus: `incident_time_to_resolve_seconds{severity}` (histogram, observed whenever an incident is resolved) and `incidents_active{severity}` (open + acknowledged, read from the database at each scrape). The **IncidentLens: SLOs and error budgets** dashboard has an "Incidents" row with both plus the webhook actions; its "Time to resolve" panel shows the median, p90 and mean over 7 days (estimated from the histogram buckets, so less exact than the stats API).
 
 ```powershell
 Invoke-RestMethod "http://localhost:8004/incidents/stats?days=7" | ConvertTo-Json -Depth 3
 ```
+
+An example answer (shortened; the numbers are made up):
+
+```json
+{
+  "days": 7, "total": 11, "include_excluded": false,
+  "mttr": { "count": 10, "mean_seconds": 1446.2, "median_seconds": 450.0, "p90_seconds": 4998.0, "max_seconds": 6120.5 },
+  "excluded": [
+    { "id": "f742b83c-...", "title": "...", "scope": "timing", "reason": "DB-down drill 2026-12-07: ..." }
+  ]
+}
+```
+
+### Excluding incidents from the statistics
+
+Some incidents would make the statistics lie: a test alert sent by hand, or a real incident whose
+timestamps are wrong (its resolve was lost while the PC was off). They are **left out of the
+statistics, never edited or deleted**: the history stays exactly as it happened, and the list of
+exclusions, each with its reason, is reviewed in Git like any other change.
+
+The list is the setting `STATS_EXCLUSIONS` (JSON), in `deploy/helm/values/incident-manager.yaml`:
+
+```yaml
+STATS_EXCLUSIONS: |
+  {
+    "03394f04-020a-40ef-95ca-d7df0a1ab368": {"scope": "all",    "reason": "TEST alerts sent to Alertmanager by hand ..."},
+    "f742b83c-a062-41d9-83c1-9b211503c234": {"scope": "timing", "reason": "DB-down drill 2026-12-07: ... resolved by hand 22 h later"}
+  }
+```
+
+| Scope | Meaning | Counted in totals / by status | In MTTD, MTTA, MTTR |
+|---|---|---|---|
+| `all` | Not a real incident (a test) | no | no |
+| `timing` | A real incident, but its times are wrong | yes | no |
+
+- **Visible, not hidden:** every stats answer lists the exclusions that fall in its window
+  (`excluded`: id, title, scope, reason), so a reader always sees what was left out and why.
+  `?include_excluded=true` returns the unfiltered numbers.
+- **Validated at startup:** keys must be incident UUIDs, `scope` must be `all` or `timing`, and
+  the `reason` must be 10–500 characters. A mistake would stop the new pod from starting (the old
+  one keeps serving and the rollout waits) rather than silently count everything. CI catches it
+  first: the test `test_the_deployed_exclusions_are_valid` reads the values file and validates the
+  list exactly as the pod would.
+- **Only the stats API.** The Prometheus histogram `incident_time_to_resolve_seconds` (and the
+  dashboard panel built on it) is recorded at the moment an incident resolves and can't be
+  filtered afterwards; that is why the panel shows the median and p90 too, which one long
+  incident barely moves.
+- **To add one:** append the incident's id, scope and reason in a pull request. After the merge,
+  Argo CD rolls out incident-manager with the new list (an environment variable change restarts the pod).
 
 ## Postmortem drafts
 
@@ -441,7 +491,7 @@ The tests use a **real PostgreSQL**: [testcontainers](https://testcontainers.com
 throwaway `postgres:19.0-trixie` container for the run and removes it afterwards, on your PC and
 in GitHub Actions. **Docker Desktop must be running.**
 - The first run downloads the image.
-- After that, the 193 tests take about 30 s.
+- After that, the 203 tests take about 30 s.
 
 They cover:
 - every endpoint, filter and paging
@@ -453,7 +503,7 @@ They cover:
 - metrics and traces, including SQL spans
 - the webhook: auth, payload validation, deduplication, correlation, severity raising, auto-resolve, reopen, idempotency, 8 simultaneous notifications
 - severity classification, including that every alert rule in the repository is classified
-- MTTD / MTTA / MTTR statistics and `started_at` corrections
+- MTTD / MTTA / MTTR statistics (mean, median, p90), `started_at` corrections, and the exclusions (including a check of the list in the values file)
 - postmortem drafts: every section filled or TODO, durations, timeline order, escaping of user text, safe runbook links, and the same headings as `docs/postmortems/TEMPLATE.md`
 - RCA reports: token (missing, wrong, the webhook's), validation and size limit, newest wins, timeline event, metric, cascade delete, the postmortem's probable-cause section and escaping of report text, migration 0003
 

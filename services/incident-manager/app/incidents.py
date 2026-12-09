@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.config import StatsExclusion
 from app.db_models import Incident, IncidentEvent, RcaReport
 from app.metrics import INCIDENT_STATUS_CHANGES, INCIDENT_TIME_TO_RESOLVE, INCIDENTS_CREATED, RCA_REPORTS
 from app.models import IncidentCreate, IncidentUpdate, NoteCreate, RcaCreate
@@ -256,27 +257,53 @@ def latest_rca(incident: Incident) -> RcaReport | None:
 
 # ---------- Reliability statistics ----------
 
-def _duration_stats(session: Session, since: datetime, start, end) -> dict:
-    """Mean and max of (end - start) in seconds, over incidents created since `since`."""
+def _duration_stats(session: Session, since: datetime, start, end, skip: set[uuid.UUID]) -> dict:
+    """Count, mean, median, 90th percentile and max of (end - start) in seconds.
+
+    Over incidents created since `since`, leaving out the IDs in `skip`. The median and p90
+    are not pulled by one extreme incident the way the mean is.
+    """
     seconds = func.extract("epoch", end - start)
-    row = session.execute(
-        select(func.count(seconds), func.avg(seconds), func.max(seconds))
-        .where(Incident.created_at >= since, start.is_not(None), end.is_not(None))
-    ).one()
-    count, mean, worst = row
-    return {"count": count,
-            "mean_seconds": round(float(mean), 1) if mean is not None else None,
-            "max_seconds": round(float(worst), 1) if worst is not None else None}
+    query = (select(func.count(seconds), func.avg(seconds),
+                    func.percentile_cont(0.5).within_group(seconds),
+                    func.percentile_cont(0.9).within_group(seconds), func.max(seconds))
+             .where(Incident.created_at >= since, start.is_not(None), end.is_not(None)))
+    if skip:
+        query = query.where(Incident.id.not_in(skip))
+    count, mean, median, p90, worst = session.execute(query).one()
+
+    def rounded(value):
+        return round(float(value), 1) if value is not None else None
+
+    return {"count": count, "mean_seconds": rounded(mean), "median_seconds": rounded(median),
+            "p90_seconds": rounded(p90), "max_seconds": rounded(worst)}
 
 
-def incident_stats(session: Session, days: int) -> dict:
+def incident_stats(session: Session, days: int,
+                   exclusions: dict[uuid.UUID, StatsExclusion] | None = None,
+                   include_excluded: bool = False) -> dict:
+    """Counts and MTTD / MTTA / MTTR, minus the configured exclusions (unless include_excluded).
+
+    scope "all" leaves an incident out of everything; scope "timing" only out of the durations.
+    """
     since = now() - timedelta(days=days)
+    exclusions = {} if include_excluded else (exclusions or {})
+    skip_all = {iid for iid, rule in exclusions.items() if rule.scope == "all"}
+    skip_timing = set(exclusions)
 
     def counts(column) -> dict[str, int]:
-        rows = session.execute(
-            select(column, func.count()).where(Incident.created_at >= since).group_by(column)
-        ).all()
-        return {value: n for value, n in rows}
+        query = select(column, func.count()).where(Incident.created_at >= since).group_by(column)
+        if skip_all:
+            query = query.where(Incident.id.not_in(skip_all))
+        return {value: n for value, n in session.execute(query).all()}
+
+    # Only the exclusions that matter for this window are listed.
+    in_window = session.execute(
+        select(Incident.id, Incident.title)
+        .where(Incident.created_at >= since, Incident.id.in_(skip_timing))
+    ).all() if skip_timing else []
+    excluded = [{"id": iid, "title": title, "scope": exclusions[iid].scope,
+                 "reason": exclusions[iid].reason} for iid, title in in_window]
 
     by_status = counts(Incident.status)
     return {
@@ -287,13 +314,15 @@ def incident_stats(session: Session, days: int) -> dict:
         "by_severity": counts(Incident.severity),
         "by_source": counts(Incident.source),
         # MTTD: problem began -> monitoring noticed (alert-opened incidents only).
-        "mttd": _duration_stats(session, since, Incident.started_at, Incident.detected_at),
+        "mttd": _duration_stats(session, since, Incident.started_at, Incident.detected_at, skip_timing),
         # MTTA: monitoring noticed (or incident recorded) -> a human acknowledged.
         "mtta": _duration_stats(session, since,
                                 func.coalesce(Incident.detected_at, Incident.created_at),
-                                Incident.acknowledged_at),
+                                Incident.acknowledged_at, skip_timing),
         # MTTR: problem began -> users no longer affected.
-        "mttr": _duration_stats(session, since, Incident.started_at, Incident.resolved_at),
+        "mttr": _duration_stats(session, since, Incident.started_at, Incident.resolved_at, skip_timing),
+        "include_excluded": include_excluded,
+        "excluded": sorted(excluded, key=lambda e: str(e["id"])),
     }
 
 

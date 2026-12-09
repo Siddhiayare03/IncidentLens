@@ -815,7 +815,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Mean time from when the problem began to when it was resolved, for incidents resolved in the last 7 days (histogram incident_time_to_resolve_seconds). Empty = no incident resolved in that time. Exact per-incident numbers: GET /incidents/stats.",
+      "description": "Time from when the problem began to when it was resolved, for incidents resolved in the last 7 days (histogram incident_time_to_resolve_seconds). The median and p90 are estimates from the histogram's buckets (1, 5, 10, 30 min, 1, 2, 4, 12, 24 h) and, unlike the mean, are not pulled up by one very long incident. Empty = no incident resolved in that time. Exact per-incident numbers, without test incidents: GET /incidents/stats.",
       "gridPos": {
         "h": 6,
         "w": 7,
@@ -828,9 +828,29 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
+          "expr": "histogram_quantile(0.5, sum by (le) (increase(incident_time_to_resolve_seconds_bucket[7d])))",
+          "legendFormat": "median",
+          "refId": "A",
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.9, sum by (le) (increase(incident_time_to_resolve_seconds_bucket[7d])))",
+          "legendFormat": "p90",
+          "refId": "B",
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "sum(increase(incident_time_to_resolve_seconds_sum[7d])) / sum(increase(incident_time_to_resolve_seconds_count[7d]))",
           "legendFormat": "mean",
-          "refId": "A",
+          "refId": "C",
           "instant": true
         }
       ],
@@ -855,7 +875,7 @@
         },
         "colorMode": "value",
         "graphMode": "none",
-        "textMode": "value"
+        "textMode": "value_and_name"
       }
     },
     {

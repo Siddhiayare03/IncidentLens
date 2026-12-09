@@ -1,11 +1,22 @@
 """Service configuration, read from environment variables (or a local .env file)."""
 
+import uuid
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
+
+
+class StatsExclusion(BaseModel):
+    """Why one incident is left out of GET /incidents/stats. The incident itself is untouched."""
+
+    # all:    a test or verification incident: left out of every count and duration
+    # timing: a real incident whose timestamps don't reflect what happened (e.g. its
+    #         "resolved" message was lost): counted, but left out of MTTD / MTTA / MTTR
+    scope: Literal["all", "timing"]
+    reason: str = Field(min_length=10, max_length=500)
 
 
 class Settings(BaseSettings):
@@ -18,7 +29,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     service_name: str = "incident-manager"
-    service_version: str = "0.8.0"
+    service_version: str = "0.9.0"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # "text" is easy to read on your PC; "json" is used in Kubernetes so Loki can parse it.
     log_format: Literal["text", "json"] = "text"
@@ -62,6 +73,14 @@ class Settings(BaseSettings):
     # Alerts carry a runbook path (e.g. docs/runbooks/incidentlens-service-down.md); the
     # postmortem draft links to it under this address.
     runbook_base_url: str = "https://github.com/Siddhiayare03/IncidentLens/blob/main"
+
+    # ---------- Statistics exclusions (C1) ----------
+    # Incidents left out of GET /incidents/stats, each with a scope and a written reason.
+    # Kept in Git (deploy/helm/values/incident-manager.yaml), so every exclusion is reviewed;
+    # the incident records are never changed. ?include_excluded=true shows the raw numbers.
+    # As an env variable, JSON:
+    #   STATS_EXCLUSIONS='{"<incident id>": {"scope": "all", "reason": "Test alert sent by hand"}}'
+    stats_exclusions: dict[uuid.UUID, StatsExclusion] = Field(default_factory=dict, max_length=200)
 
     def database_url(self) -> URL:
         """The SQLAlchemy connection URL. URL.create escapes special characters in the password."""
