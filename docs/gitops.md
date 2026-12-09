@@ -53,7 +53,7 @@ Measured on the first real run: see [the end of this page](#measured).
 | `deploy/argocd/sync-now.yaml` | Patch that makes an app sync once, now (used to resume) |
 | `.github/workflows/ci.yaml` (job `deploy`) | Writes the new image tag into Git after each merge |
 
-**What Argo CD manages:** the 4 services, PostgreSQL, the traffic generator and `incidentlens-monitoring`. **What stays on Helm:** the monitoring tools themselves (kube-prometheus-stack, Loki, Alloy, Tempo) and Argo CD. Those are third-party, change rarely, and are installed once ([observability.md](observability.md), [logging.md](logging.md), [tracing.md](tracing.md)).
+**What Argo CD manages:** the 5 services (orders, payments, inventory, incident-manager, investigator), PostgreSQL, the traffic generator and `incidentlens-monitoring`. **What stays on Helm:** the monitoring tools themselves (kube-prometheus-stack, Loki, Alloy, Tempo) and Argo CD. Those are third-party, change rarely, and are installed once ([observability.md](observability.md), [logging.md](logging.md), [tracing.md](tracing.md)).
 
 ## Install (once per cluster)
 
