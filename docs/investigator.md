@@ -590,6 +590,42 @@ Score on drills the rules had never seen: **2 of 3 with the deployed rules, 3 of
 fix**. The first OOM report stays stored (reports are never edited); investigating again adds a
 newer one, which `GET /rca` and the postmortem draft use.
 
+### AI second opinion in the cluster (2026-12-09, investigator 0.3.0, `LLM_PROVIDER=fake`)
+
+Stage A: the fake answers inside the pod; nothing was sent to Anthropic, no key exists.
+`POST /investigations` on the three drills (stored in incident-manager):
+
+| Incident | Rules (official) | AI (fake/auto) | Agreement | Method | Stored |
+|---|---|---|---|---|---|
+| e2f765ef orders, bad image | `bad_image` 80 % | `bad_image` 80 % | agree | `rules-v1+llm-fake` | yes |
+| 239878a2 payments, OOM | `oom` 90 % | `oom` 90 % | agree | `rules-v1+llm-fake` | yes |
+| d96f4a17 postgres, connections | `db_connections_exhausted` 75 % | same, 75 % | agree | `rules-v1+llm-fake` | yes |
+
+(The bad-image drill scored 90 % this morning: its Kubernetes events, which expire after an
+hour, are gone now. The rules did not change.) The postmortem draft shows the method and the
+advisory sentence. Metrics: `investigator_llm_calls_total{status="used"} 3`, `agreement="agree"} 3`.
+
+The guard paths, with `show-prompt.ps1 -FakeScript` on real evidence (nothing stored), every time
+with the official answer unchanged:
+
+| Script | Result |
+|---|---|
+| `invented-evidence` (OOM) | used; `E999` claim and the uncited claim removed |
+| `invented-number` (OOM) | used; "140 %" claim removed |
+| `overconfident` (OOM) | used; 99 % capped to 95 % |
+| `disagree` (bad image) | used, `disagree`; official stays `bad_image` |
+| `unknown-cause`, `uncited-root`, `malformed` | rejected; rules-only report |
+
+**What a paid run would cost** (`show-prompt.ps1 -SummaryOnly`, characters / 4, `claude-opus-5-5`
+at $4 / $20 per million tokens, 3 000 output tokens typical, 8 000 at most), 12 real incidents:
+
+| Request size | Input tokens | Estimated cost per investigation |
+|---|---|---|
+| 5 370 – 18 459 characters | ~1 300 – 4 600 | **$0.065 – $0.078** typical, **$0.18** at most |
+
+So the 11 incidents and drills of a Stage B evaluation would cost roughly $0.80, at most about $2.
+The real counts come from the API in Stage B; these are estimates.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
