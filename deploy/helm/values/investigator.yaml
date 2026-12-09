@@ -5,7 +5,7 @@
 #   that adds the Argo CD app removes this line. See scripts/ci/check-image-tags.sh.)
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-investigator
-  tag: "sha-f302cdc"
+  tag: "sha-9d17947"
 port: 8005
 
 # The chart's defaults are repeated so this file shows the whole environment (Helm merges maps).
