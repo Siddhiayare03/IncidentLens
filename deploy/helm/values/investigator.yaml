@@ -1,8 +1,5 @@
 # Investigator (Phase 5): collects evidence about incidents. READ-ONLY. Guide: docs/investigator.md
 # Image: built and pushed to GHCR by CI (.github/workflows/ci.yaml, docs/ci-cd.md).
-# image-tags-check: skip until the first image is built
-#   (Milestone 5.1: CI builds the first image when this merges; the follow-up pull request
-#   that adds the Argo CD app removes this line. See scripts/ci/check-image-tags.sh.)
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-investigator
   tag: "sha-9d17947"
