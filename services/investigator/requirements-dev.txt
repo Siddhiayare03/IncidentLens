@@ -1,2 +1,5 @@
 -r requirements.txt
 pytest==9.2.0
+# The evaluation (python -m app.evaluate, C3) reads eval/labels.yaml. PyYAML already comes with
+# langchain-core; pinned here so the tests don't depend on that.
+pyyaml==6.0.4

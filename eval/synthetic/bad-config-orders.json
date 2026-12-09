@@ -1,0 +1,326 @@
+{
+ "name": "bad-config-orders",
+ "description": "A typo in DATABASE_URL rolled out: the new pods crash at start. The logs also show a DNS failure, so dependency_unreachable fires too. (Hard.)",
+ "synthetic": true,
+ "cause": "bad_config",
+ "also_accept": [],
+ "stored": null,
+ "bundle": {
+  "incident_id": "9f52cfbb-d17f-5d5c-856d-e36298e6d09e",
+  "service": "orders",
+  "window": {
+   "start": "2026-12-09T11:30:00Z",
+   "end": "2026-12-09T12:12:00Z"
+  },
+  "collected_at": "2026-12-09T12:12:00Z",
+  "evidence": [
+   {
+    "id": "E1",
+    "source": "incident",
+    "kind": "incident.summary",
+    "title": "Incident: orders: rollout is stuck",
+    "summary": "orders incident, open, started 2026-12-09T12:00:00Z. Alerts: IncidentLensRolloutStuck (firing).",
+    "signal": "info",
+    "query": "GET http://incident-manager:8004/incidents/9f52cfbb-d17f-5d5c-856d-e36298e6d09e",
+    "data": {
+     "id": "9f52cfbb-d17f-5d5c-856d-e36298e6d09e",
+     "alerts": [
+      {
+       "alertname": "IncidentLensRolloutStuck",
+       "status": "firing",
+       "summary": "orders: rollout is stuck",
+       "starts_at": "2026-12-09T12:00:00Z",
+       "ends_at": null
+      }
+     ],
+     "status": "open",
+     "service": "orders",
+     "started_at": "2026-12-09T12:00:00Z"
+    }
+   },
+   {
+    "id": "E2",
+    "source": "kubernetes",
+    "kind": "k8s.workload",
+    "title": "orders: Deployment status",
+    "summary": "Deployment orders: 1 unavailable.",
+    "signal": "abnormal",
+    "query": "GET /apis/apps/v1/namespaces/incidentlens/deployments/orders",
+    "data": {
+     "kind": "Deployment",
+     "ready": 1,
+     "desired": 1,
+     "unavailable": 1
+    }
+   },
+   {
+    "id": "E3",
+    "source": "kubernetes",
+    "kind": "k8s.pods",
+    "title": "orders: pods",
+    "summary": "orders-5f7b9c4d8-q8m2n/orders waiting: CrashLoopBackOff.",
+    "signal": "abnormal",
+    "query": "GET /api/v1/namespaces/incidentlens/pods?labelSelector=app.kubernetes.io/name=orders",
+    "data": {
+     "pods": [
+      {
+       "pod": "orders-7c9d8f6b5-x2k4p",
+       "phase": "Running",
+       "created": "2026-12-09T02:00:00Z",
+       "containers": [
+        {
+         "image": "ghcr.io/siddhiayare03/incidentlens-orders:sha-5e9845c",
+         "ready": true,
+         "restarts": 0,
+         "container": "orders"
+        }
+       ]
+      },
+      {
+       "pod": "orders-5f7b9c4d8-q8m2n",
+       "phase": "Running",
+       "created": "2026-12-09T11:55:00Z",
+       "containers": [
+        {
+         "image": "ghcr.io/siddhiayare03/incidentlens-orders:sha-5e9845c",
+         "ready": false,
+         "waiting": "CrashLoopBackOff",
+         "restarts": 4,
+         "container": "orders",
+         "last_terminated": {
+          "reason": "Error",
+          "exit_code": 1,
+          "in_window": true
+         }
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "id": "E4",
+    "source": "kubernetes",
+    "kind": "k8s.events",
+    "title": "orders: Kubernetes events",
+    "summary": "No Kubernetes events for orders in the window.",
+    "signal": "normal",
+    "query": "GET /api/v1/namespaces/incidentlens/events",
+    "data": {
+     "events": []
+    }
+   },
+   {
+    "id": "E5",
+    "source": "kubernetes",
+    "kind": "k8s.rollouts",
+    "title": "orders: rollout history",
+    "summary": "1 new version(s) created inside the investigation window. revision 12 at 2026-12-09T11:55:00Z: orders: env DATABASE_URL changed (postgresql://orders@postgress:5432/orders).",
+    "signal": "abnormal",
+    "query": "GET /apis/apps/v1/namespaces/incidentlens/replicasets?labelSelector=app.kubernetes.io/name=orders",
+    "data": {
+     "history": [
+      {
+       "revision": 12,
+       "created": "2026-12-09T11:55:00Z",
+       "created_in_window": true
+      },
+      {
+       "revision": 11,
+       "created": "2026-12-09T02:00:00Z",
+       "created_in_window": false
+      }
+     ],
+     "rollouts_in_window": [
+      {
+       "revision": 12,
+       "created": "2026-12-09T11:55:00Z",
+       "changes": [
+        "orders: env DATABASE_URL changed (postgresql://orders@postgress:5432/orders)"
+       ]
+      }
+     ],
+     "changes_in_window": [
+      "orders: env DATABASE_URL changed (postgresql://orders@postgress:5432/orders)"
+     ]
+    }
+   },
+   {
+    "id": "E6",
+    "source": "prometheus",
+    "kind": "metric.scrape_up",
+    "title": "orders: Prometheus can scrape it",
+    "summary": "orders: Prometheus can scrape it: baseline 1 on average, around the incident up to 1, now 1.",
+    "signal": "normal",
+    "query": "(synthetic) scrape_up",
+    "data": {
+     "unit": "count",
+     "before_avg": 1,
+     "during_max": 1,
+     "during_min": 1,
+     "last": 1
+    }
+   },
+   {
+    "id": "E7",
+    "source": "prometheus",
+    "kind": "metric.request_rate",
+    "title": "orders: requests per second",
+    "summary": "orders: requests per second: baseline 0.33 req/s on average, around the incident up to 0.35 req/s, now 0.33 req/s.",
+    "signal": "info",
+    "query": "(synthetic) request_rate",
+    "data": {
+     "unit": "req/s",
+     "before_avg": 0.33,
+     "during_max": 0.35,
+     "during_min": 0.33,
+     "last": 0.33
+    }
+   },
+   {
+    "id": "E8",
+    "source": "prometheus",
+    "kind": "metric.error_ratio",
+    "title": "orders: share of requests failing (5xx)",
+    "summary": "orders: share of requests failing (5xx): baseline 0.0 % on average, around the incident up to 0.0 %, now 0.0 %.",
+    "signal": "normal",
+    "query": "(synthetic) error_ratio",
+    "data": {
+     "unit": "ratio",
+     "before_avg": 0.0,
+     "during_max": 0.0,
+     "during_min": 0.0,
+     "last": 0.0
+    }
+   },
+   {
+    "id": "E9",
+    "source": "prometheus",
+    "kind": "metric.latency_p95",
+    "title": "orders: P95 latency",
+    "summary": "orders: P95 latency: baseline 5 ms on average, around the incident up to 6 ms, now 5 ms.",
+    "signal": "normal",
+    "query": "(synthetic) latency_p95",
+    "data": {
+     "unit": "seconds",
+     "before_avg": 0.005,
+     "during_max": 0.006,
+     "during_min": 0.005,
+     "last": 0.005
+    }
+   },
+   {
+    "id": "E10",
+    "source": "prometheus",
+    "kind": "metric.cpu_vs_limit",
+    "title": "orders: CPU used, as a share of its limit",
+    "summary": "orders: CPU used, as a share of its limit: baseline 2.0 % on average, around the incident up to 4.0 %, now 2.0 %.",
+    "signal": "normal",
+    "query": "(synthetic) cpu_vs_limit",
+    "data": {
+     "unit": "ratio",
+     "before_avg": 0.02,
+     "during_max": 0.04,
+     "during_min": 0.02,
+     "last": 0.02
+    }
+   },
+   {
+    "id": "E11",
+    "source": "prometheus",
+    "kind": "metric.cpu_throttling",
+    "title": "orders: share of CPU periods throttled",
+    "summary": "orders: share of CPU periods throttled: baseline 0.0 % on average, around the incident up to 1.0 %, now 0.0 %.",
+    "signal": "normal",
+    "query": "(synthetic) cpu_throttling",
+    "data": {
+     "unit": "ratio",
+     "before_avg": 0.0,
+     "during_max": 0.01,
+     "during_min": 0.0,
+     "last": 0.0
+    }
+   },
+   {
+    "id": "E12",
+    "source": "prometheus",
+    "kind": "metric.memory_vs_limit",
+    "title": "orders: memory used, as a share of its limit",
+    "summary": "orders: memory used, as a share of its limit: baseline 37.0 % on average, around the incident up to 39.0 %, now 37.0 %.",
+    "signal": "normal",
+    "query": "(synthetic) memory_vs_limit",
+    "data": {
+     "unit": "ratio",
+     "before_avg": 0.37,
+     "during_max": 0.39,
+     "during_min": 0.37,
+     "last": 0.37
+    }
+   },
+   {
+    "id": "E13",
+    "source": "prometheus",
+    "kind": "metric.restarts",
+    "title": "orders: container restarts (per 5 min)",
+    "summary": "orders: container restarts (per 5 min): baseline 0 on average, around the incident up to 0, now 0.",
+    "signal": "normal",
+    "query": "(synthetic) restarts",
+    "data": {
+     "unit": "count",
+     "before_avg": 0,
+     "during_max": 0,
+     "during_min": 0,
+     "last": 0
+    }
+   },
+   {
+    "id": "E14",
+    "source": "prometheus",
+    "kind": "metric.postgres_up",
+    "title": "orders: the exporter can log in (pg_up)",
+    "summary": "orders: the exporter can log in (pg_up): baseline 1 on average, around the incident up to 1, now 1.",
+    "signal": "normal",
+    "query": "(synthetic) postgres_up",
+    "data": {
+     "unit": "count",
+     "before_avg": 1,
+     "during_max": 1,
+     "during_min": 1,
+     "last": 1
+    }
+   },
+   {
+    "id": "E15",
+    "source": "loki",
+    "kind": "logs.errors",
+    "title": "orders: error and warning logs",
+    "summary": "orders wrote 12 error/warning lines. Most common: \"could not translate host name \"postgress\" to address: Name or service not known\" (12x, ERROR).",
+    "signal": "abnormal",
+    "query": "{namespace=\"incidentlens\", app=\"orders\"} |~ \"(?i)(error|fatal|panic|exception|warn)\"",
+    "data": {
+     "top": [
+      {
+       "level": "ERROR",
+       "template": "could not translate host name \"postgress\" to address: Name or service not known",
+       "example": "could not translate host name \"postgress\" to address: Name or service not known",
+       "count": 12
+      }
+     ]
+    }
+   },
+   {
+    "id": "E16",
+    "source": "tempo",
+    "kind": "traces.problems",
+    "title": "orders: failed or slow requests (traces)",
+    "summary": "No failed or slow (> 500 ms) traces for orders in the window.",
+    "signal": "normal",
+    "query": "{ resource.service.name = \"orders\" && (status = error || duration > 500ms) }",
+    "data": {
+     "traces": 0
+    }
+   }
+  ],
+  "errors": []
+ }
+}

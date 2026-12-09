@@ -1,0 +1,201 @@
+{
+ "name": "oom-kubernetes-unreadable",
+ "description": "An OOM kill while the Kubernetes API could not be read. Memory and restarts point to OOM, but the rule needs Kubernetes to confirm: an honest \"inconclusive\" is expected (scored as a miss).",
+ "synthetic": true,
+ "cause": "oom",
+ "also_accept": [],
+ "stored": null,
+ "bundle": {
+  "incident_id": "599f5433-c89a-510b-aa4e-07ac422665ff",
+  "service": "payments",
+  "window": {
+   "start": "2026-12-09T11:30:00Z",
+   "end": "2026-12-09T12:12:00Z"
+  },
+  "collected_at": "2026-12-09T12:12:00Z",
+  "evidence": [
+   {
+    "id": "E1",
+    "source": "incident",
+    "kind": "incident.summary",
+    "title": "Incident: payments was killed for using too much memory",
+    "summary": "payments incident, open, started 2026-12-09T12:00:00Z. Alerts: IncidentLensOOMKilled (firing).",
+    "signal": "info",
+    "query": "GET http://incident-manager:8004/incidents/599f5433-c89a-510b-aa4e-07ac422665ff",
+    "data": {
+     "id": "599f5433-c89a-510b-aa4e-07ac422665ff",
+     "alerts": [
+      {
+       "alertname": "IncidentLensOOMKilled",
+       "status": "firing",
+       "summary": "payments was killed for using too much memory",
+       "starts_at": "2026-12-09T12:00:00Z",
+       "ends_at": null
+      }
+     ],
+     "status": "open",
+     "service": "payments",
+     "started_at": "2026-12-09T12:00:00Z"
+    }
+   },
+   {
+    "id": "E2",
+    "source": "prometheus",
+    "kind": "metric.scrape_up",
+    "title": "payments: Prometheus can scrape it",
+    "summary": "payments: Prometheus can scrape it: baseline 1 on average, around the incident up to 1, now 1.",
+    "signal": "normal",
+    "query": "(synthetic) scrape_up",
+    "data": {
+     "unit": "count",
+     "before_avg": 1,
+     "during_max": 1,
+     "during_min": 1,
+     "last": 1
+    }
+   },
+   {
+    "id": "E3",
+    "source": "prometheus",
+    "kind": "metric.request_rate",
+    "title": "payments: requests per second",
+    "summary": "payments: requests per second: baseline 0.33 req/s on average, around the incident up to 0.35 req/s, now 0.33 req/s.",
+    "signal": "info",
+    "query": "(synthetic) request_rate",
+    "data": {
+     "unit": "req/s",
+     "before_avg": 0.33,
+     "during_max": 0.35,
+     "during_min": 0.33,
+     "last": 0.33
+    }
+   },
+   {
+    "id": "E4",
+    "source": "prometheus",
+    "kind": "metric.error_ratio",
+    "title": "payments: share of requests failing (5xx)",
+    "summary": "payments: share of requests failing (5xx): baseline 0.0 % on average, around the incident up to 0.0 %, now 0.0 %.",
+    "signal": "normal",
+    "query": "(synthetic) error_ratio",
+    "data": {
+     "unit": "ratio",
+     "before_avg": 0.0,
+     "during_max": 0.0,
+     "during_min": 0.0,
+     "last": 0.0
+    }
+   },
+   {
+    "id": "E5",
+    "source": "prometheus",
+    "kind": "metric.latency_p95",
+    "title": "payments: P95 latency",
+    "summary": "payments: P95 latency: baseline 5 ms on average, around the incident up to 6 ms, now 5 ms.",
+    "signal": "normal",
+    "query": "(synthetic) latency_p95",
+    "data": {
+     "unit": "seconds",
+     "before_avg": 0.005,
+     "during_max": 0.006,
+     "during_min": 0.005,
+     "last": 0.005
+    }
+   },
+   {
+    "id": "E6",
+    "source": "prometheus",
+    "kind": "metric.cpu_vs_limit",
+    "title": "payments: CPU used, as a share of its limit",
+    "summary": "payments: CPU used, as a share of its limit: baseline 2.0 % on average, around the incident up to 4.0 %, now 2.0 %.",
+    "signal": "normal",
+    "query": "(synthetic) cpu_vs_limit",
+    "data": {
+     "unit": "ratio",
+     "before_avg": 0.02,
+     "during_max": 0.04,
+     "during_min": 0.02,
+     "last": 0.02
+    }
+   },
+   {
+    "id": "E7",
+    "source": "prometheus",
+    "kind": "metric.cpu_throttling",
+    "title": "payments: share of CPU periods throttled",
+    "summary": "payments: share of CPU periods throttled: baseline 0.0 % on average, around the incident up to 1.0 %, now 0.0 %.",
+    "signal": "normal",
+    "query": "(synthetic) cpu_throttling",
+    "data": {
+     "unit": "ratio",
+     "before_avg": 0.0,
+     "during_max": 0.01,
+     "during_min": 0.0,
+     "last": 0.0
+    }
+   },
+   {
+    "id": "E8",
+    "source": "prometheus",
+    "kind": "metric.memory_vs_limit",
+    "title": "payments: memory used, as a share of its limit",
+    "summary": "payments: memory used, as a share of its limit: baseline 37.0 % on average, around the incident up to 102.0 %, now 36.0 %.",
+    "signal": "abnormal",
+    "query": "(synthetic) memory_vs_limit",
+    "data": {
+     "unit": "ratio",
+     "before_avg": 0.37,
+     "during_max": 1.02,
+     "during_min": 0.36,
+     "last": 0.36
+    }
+   },
+   {
+    "id": "E9",
+    "source": "prometheus",
+    "kind": "metric.restarts",
+    "title": "payments: container restarts (per 5 min)",
+    "summary": "payments: container restarts (per 5 min): baseline 0 on average, around the incident up to 1, now 0.",
+    "signal": "abnormal",
+    "query": "(synthetic) restarts",
+    "data": {
+     "unit": "count",
+     "before_avg": 0,
+     "during_max": 1,
+     "during_min": 0,
+     "last": 0
+    }
+   },
+   {
+    "id": "E10",
+    "source": "loki",
+    "kind": "logs.errors",
+    "title": "payments: error and warning logs",
+    "summary": "payments wrote no error or warning lines in the window.",
+    "signal": "normal",
+    "query": "{namespace=\"incidentlens\", app=\"payments\"} |~ \"(?i)(error|fatal|panic|exception|warn)\"",
+    "data": {
+     "lines": 0
+    }
+   },
+   {
+    "id": "E11",
+    "source": "tempo",
+    "kind": "traces.problems",
+    "title": "payments: failed or slow requests (traces)",
+    "summary": "No failed or slow (> 500 ms) traces for payments in the window.",
+    "signal": "normal",
+    "query": "{ resource.service.name = \"payments\" && (status = error || duration > 500ms) }",
+    "data": {
+     "traces": 0
+    }
+   }
+  ],
+  "errors": [
+   {
+    "collector": "kubernetes",
+    "message": "503 Service Unavailable"
+   }
+  ]
+ }
+}

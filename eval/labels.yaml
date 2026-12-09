@@ -1,0 +1,137 @@
+# Ground truth for the investigator evaluation (C3, Phase 6.1).
+#
+# One entry per incident in incident-manager's history (2026-12-09: 17 incidents).
+# The true cause comes from the drill records (docs/chaos.md, docs/alerts.md,
+# docs/investigator.md), never from what the investigator said.
+#
+# Fields
+#   id            the incident's UUID (incident-manager)
+#   service       as recorded (history is never rewritten, even when the label was wrong)
+#   cause         a rules-v1 cause key, or "inconclusive" when the honest answer is "don't know"
+#   also_accept   other causes that also count as correct (several drills merged into one incident)
+#   certainty     certain  - a drill we ran on purpose, with a record
+#                 probable - our best reading of the records; scored, but listed separately
+#   seen_in_tuning  true for the incidents the rules were written or fixed against
+#                   (docs/investigator.md, "The rules on eight real incidents"): their score is
+#                   training accuracy, not a fair test
+#   excluded      a reason, for incidents that are not real failures (not scored)
+#   source        where the label comes from
+#
+# Editing: add new drills at the end. Never change a label to match the investigator's answer;
+# change it only when a record shows the label was wrong, and say so in the commit.
+
+incidents:
+  - id: bd03bb0f-ab0f-43e6-9b1d-c1e36dae49e6
+    service: payments
+    excluded: "manual verification incident (opened by hand while testing the API, 4.2)"
+    source: incident-manager history; also excluded from the stats (C1, STATS_EXCLUSIONS)
+
+  - id: 03394f04-020a-40ef-95ca-d7df0a1ab368
+    service: payments
+    excluded: "TEST alerts sent by hand to check the webhook (title starts with TEST)"
+    source: incident-manager history; also excluded from the stats (C1, STATS_EXCLUSIONS)
+
+  - id: a6f040b8-d6e0-4709-9f4f-8fb1fb45d6d7
+    service: orders
+    cause: bad_image
+    certainty: certain
+    seen_in_tuning: true
+    source: first bad-image drill, 2026-12-06 (docs/chaos.md)
+
+  - id: f742b83c-a062-41d9-83c1-9b211503c234
+    service: orders
+    cause: db_down
+    certainty: certain
+    seen_in_tuning: true
+    source: database-down test, 2026-12-07 (postgres stopped; orders failed every request)
+
+  - id: 3d7c0ad0-7ad5-4255-b38f-7f62edc7ec0a
+    service: incident-manager
+    cause: db_down
+    certainty: certain
+    seen_in_tuning: true
+    source: same database-down test, 2026-12-07 (incident-manager's readiness checks postgres)
+
+  - id: b2b534a0-f96e-46ed-a9b3-64920249e2d3
+    service: postgres
+    cause: db_down
+    certainty: certain
+    seen_in_tuning: true
+    source: same database-down test, 2026-12-07
+
+  - id: 83d2ce62-30a1-4897-a278-22eca993594a
+    service: exporter
+    cause: cpu_saturation
+    certainty: probable
+    source: >-
+      CPU drill, 2026-12-08 15:48; really the postgres exporter sidecar, recorded under the
+      wrong service label before the 4.6 fix (docs/alerts.md)
+
+  - id: 55144bc6-c80c-4d6a-8c3d-37d90443ec8b
+    service: payments
+    cause: chaos_experiment
+    also_accept: [oom, cpu_saturation]
+    certainty: certain
+    seen_in_tuning: true
+    source: >-
+      latency switch drill, 2026-12-08 16:22; the errors, OOM and CPU drills that followed
+      joined the same incident (docs/chaos.md)
+
+  - id: d947ca87-460b-4ee3-84fb-419f2d48f936
+    service: postgres
+    cause: db_connections_exhausted
+    certainty: certain
+    seen_in_tuning: true
+    source: DB-connections drill, 2026-12-08 (docs/chaos.md)
+
+  - id: 95153e5c-65bb-48f3-b877-8f01d2ad0026
+    service: orders
+    cause: bad_config
+    certainty: certain
+    seen_in_tuning: true
+    source: bad-config drill, 2026-12-08 18:10, during a load test (docs/chaos.md)
+
+  - id: 6a471133-16a3-43c0-8033-2ae8a101be5a
+    service: orders
+    cause: bad_image
+    certainty: certain
+    seen_in_tuning: true
+    source: bad-image drill, 2026-12-09 06:44
+
+  - id: e2f765ef-23fc-4a5e-a1ac-281cd8278b26
+    service: orders
+    cause: bad_image
+    certainty: certain
+    source: bad-image drill after the 5.2 deploy, 2026-12-09 07:51 (docs/investigator.md)
+
+  - id: 239878a2-d706-4e8a-9460-ba118c015ddf
+    service: payments
+    cause: oom
+    certainty: certain
+    source: OOM drill after the 5.2 deploy, 2026-12-09 07:56 (docs/investigator.md)
+
+  - id: d96f4a17-2f79-49fc-95bd-317c9bca9564
+    service: postgres
+    cause: db_connections_exhausted
+    certainty: certain
+    source: DB-connections drill after the 5.2 deploy, 2026-12-09 08:03 (docs/investigator.md)
+
+  - id: a98bf3ef-8ac4-48bf-84f7-101d12b69199
+    service: orders
+    cause: bad_image
+    certainty: certain
+    source: bad-image drill, 2026-12-09 16:01 (the first automatic investigation, C2)
+
+  - id: 556ce8d2-19c3-428e-bc21-ef9d081597b3
+    service: postgres
+    cause: inconclusive
+    certainty: probable
+    source: >-
+      a 16-second "PostgreSQL is down" blip, 2026-12-09 16:22, with no drill running; most likely
+      the PC pausing. No known cause, so the right answer is "inconclusive"
+
+  - id: 7d508c4c-d904-4cc5-a39e-2aef44c1ef73
+    service: orders
+    cause: bad_image
+    certainty: certain
+    source: C2 live drill, 2026-12-09 17:52 (docs/investigator.md, automatic investigation)
