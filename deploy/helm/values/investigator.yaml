@@ -1,0 +1,47 @@
+# Investigator (Phase 5): collects evidence about incidents. READ-ONLY. Guide: docs/investigator.md
+# Image: built and pushed to GHCR by CI (.github/workflows/ci.yaml, docs/ci-cd.md).
+# image-tags-check: skip until the first image is built
+#   (Milestone 5.1: CI builds the first image when this merges; the follow-up pull request
+#   that adds the Argo CD app removes this line. See scripts/ci/check-image-tags.sh.)
+image:
+  repository: ghcr.io/siddhiayare03/incidentlens-investigator
+  tag: "sha-f302cdc"
+port: 8005
+
+# The chart's defaults are repeated so this file shows the whole environment (Helm merges maps).
+env:
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  TRACING_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://alloy.monitoring.svc:4318"
+  # Where the evidence comes from (app/config.py has the same defaults).
+  INCIDENT_MANAGER_URL: "http://incident-manager:8004"
+  PROMETHEUS_URL: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
+  LOKI_URL: "http://loki.monitoring.svc:3100"
+  TEMPO_URL: "http://tempo.monitoring.svc:3200"
+  TARGET_NAMESPACE: "incidentlens"
+
+# It is the only service that calls the Kubernetes API, so the only one with a token.
+serviceAccount:
+  create: true
+  automountToken: true
+
+# Read-only, in the incidentlens namespace only. Deliberately NOT allowed: secrets (passwords),
+# configmaps, pods/log (logs come from Loki), pods/exec, and every write verb.
+rbac:
+  rules:
+    - apiGroups: [""]
+      resources: ["pods", "events"]
+      verbs: ["get", "list"]
+    - apiGroups: ["apps"]
+      resources: ["deployments", "replicasets", "statefulsets"]
+      verbs: ["get", "list"]
+
+# Up to ~20 parallel HTTP calls per investigation: a little more memory than the default.
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 250m
+    memory: 192Mi

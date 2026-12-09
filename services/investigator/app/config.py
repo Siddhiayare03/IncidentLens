@@ -1,0 +1,53 @@
+"""Investigator configuration, read from environment variables (or a local .env file).
+
+Every address has an in-cluster default, so the Deployment only needs to set what differs.
+To run on your PC, point them at port-forwards (see .env.example and docs/investigator.md).
+"""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Where Kubernetes mounts the pod's ServiceAccount token and the cluster's CA certificate.
+SERVICE_ACCOUNT_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+
+
+class Settings(BaseSettings):
+    """Settings are validated when the service starts."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    service_name: str = "investigator"
+    service_version: str = "0.1.0"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    log_format: Literal["text", "json"] = "text"
+    tracing_enabled: bool = False
+
+    # ---- Where the evidence comes from (all read-only) ----
+    incident_manager_url: str = "http://incident-manager:8004"
+    prometheus_url: str = "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090"
+    loki_url: str = "http://loki.monitoring.svc:3100"
+    tempo_url: str = "http://tempo.monitoring.svc:3200"
+    # In the pod: the API server, with the ServiceAccount token. On your PC: `kubectl proxy`
+    # (http://localhost:8001), which adds your own credentials.
+    kubernetes_api_url: str = "https://kubernetes.default.svc"
+    # The namespace whose services are investigated (the Role only allows this one).
+    target_namespace: str = "incidentlens"
+
+    # ---- Investigation window ----
+    # Look this far back before the incident started (the cause often comes first:
+    # a deploy, a slow memory climb).
+    lookback_minutes: int = Field(default=30, ge=5, le=240)
+    # The longest window looked at, so an incident open for days doesn't mean huge queries.
+    max_window_hours: int = Field(default=6, ge=1, le=48)
+    # Each call to a data source gives up after this long; that source then reports an error.
+    http_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Create the settings once and reuse them everywhere."""
+    return Settings()

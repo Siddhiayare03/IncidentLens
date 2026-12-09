@@ -1,0 +1,27 @@
+{{- if and .Values.serviceAccount.create .Values.rbac.rules }}
+# What the ServiceAccount may do: a Role (this namespace only) bound to it.
+# Keep the rules read-only: get and list, never create, update, delete or exec.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "incidentlens-service.name" . }}
+  labels:
+    {{- include "incidentlens-service.labels" . | nindent 4 }}
+rules:
+  {{- toYaml .Values.rbac.rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "incidentlens-service.name" . }}
+  labels:
+    {{- include "incidentlens-service.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "incidentlens-service.name" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "incidentlens-service.name" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

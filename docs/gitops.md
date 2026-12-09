@@ -25,7 +25,7 @@ This guide covers how IncidentLens is deployed with **GitOps**: Git holds the de
  1. You merge a pull request into main
  2. CI: tests ✔ ─► build, scan, push images ghcr.io/.../incidentlens-<service>:sha-abc1234
  3. CI "Deploy" job: commits  tag: "sha-abc1234"  into deploy/helm/values/{orders,payments,inventory,incident-manager}.yaml
-                    (as github-actions[bot]: "Deploy sha-abc1234 [orders, payments, inventory, incident-manager]")
+                    (as github-actions[bot]: "Deploy sha-abc1234 [orders, payments, inventory, incident-manager, investigator]")
  4. Argo CD (checks GitHub every 2–3 minutes) sees the new commit
  5. Argo CD renders deploy/helm/incidentlens-service with each values file ─► Deployment image changed
  6. Kubernetes rolling update: new pod pulls sha-abc1234 from GHCR, becomes ready, old pod is removed

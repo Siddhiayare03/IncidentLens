@@ -10,6 +10,11 @@
 # Our GHCR packages are public, so no login is needed.
 #
 # Exit code: 0 = every tag exists; 1 = at least one is missing or a file has no image.
+#
+# A brand-new service has no image until its first merge to main builds one. Its values file
+# may then contain the line
+#     # image-tags-check: skip until the first image is built
+# and is skipped (with a notice). Remove the line in the pull request that deploys it.
 
 set -euo pipefail
 
@@ -25,6 +30,11 @@ if [ ${#files[@]} -eq 0 ]; then
 fi
 
 for file in "${files[@]}"; do
+  if grep -q "^# image-tags-check: skip" "$file"; then
+    echo "::notice file=$file::Skipped: new service, its first image is built when this merges"
+    echo "SKIPPED  $file (new service)"
+    continue
+  fi
   # The image block is always "image:" then "  repository: ..." and "  tag: ..." (2 spaces).
   repo=$(sed -n -E 's/^  repository:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/p' "$file" | head -n 1)
   tag=$(sed -n -E 's/^  tag:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/p' "$file" | head -n 1)

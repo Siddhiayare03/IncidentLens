@@ -83,6 +83,25 @@ securityContext:
   capabilities:
     drop: ["ALL"]
 
+# Kubernetes API access (Phase 5). Most services never call the Kubernetes API, so by
+# default the pod gets NO API token at all: least privilege. A stolen token can't be used
+# if there is none.
+serviceAccount:
+  # Create a ServiceAccount (the pod's identity) named after the release.
+  create: false
+  # Mount its token into the pod. Only for services that call the Kubernetes API.
+  automountToken: false
+
+# Permissions for that ServiceAccount: a Role (this namespace only, never cluster-wide)
+# and a RoleBinding. Keep it read-only (get, list). Example:
+#   rbac:
+#     rules:
+#       - apiGroups: [""]
+#         resources: ["pods"]
+#         verbs: ["get", "list"]
+rbac:
+  rules: []
+
 service:
   # ClusterIP = reachable only inside the cluster (use port-forward from your PC).
   type: ClusterIP
