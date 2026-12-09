@@ -30,6 +30,8 @@ env:
 #     DATABASE_PASSWORD:
 #       secretName: postgres-credentials
 #       key: app-password
+# Add `optional: true` (chart 0.7.0) when the pod should start even if the Secret doesn't
+# exist; the variable is then simply not set. Only for features that can be switched off.
 secretEnv: {}
 
 # Database migrations: when enabled, an init container runs `command` with the same image

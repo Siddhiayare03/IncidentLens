@@ -131,6 +131,17 @@ class FakeWorld:
         # incident-manager's side of POST /incidents/{id}/rca
         self.rca_token = RCA_TOKEN
         self.stored_reports: list[dict[str, Any]] = []
+        self.rca_store_status = 201       # set e.g. 503 to make storing fail
+        # 5.4: GET /incidents (the list the loop reads) and GET /incidents/{id}/rca
+        self.incident_list: list[dict[str, Any]] = [
+            {**self.incident, "source": "alertmanager", "created_at": STARTED.isoformat()}]
+        self.list_status = 200
+        self.rca_lookup_status = 200      # set e.g. 500: "can't tell if a report exists"
+        self.has_manual_rca = False       # a report stored earlier, e.g. by hand
+        # 5.4: Discord's webhook endpoint
+        self.discord_messages: list[dict[str, Any]] = []
+        self.discord_status = 204
+        self.discord_error: Exception | None = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -141,12 +152,32 @@ class FakeWorld:
             if name in host or (name == "kubernetes" and host == "kube"):
                 return httpx.Response(503, text=f"{name} is down")
 
+        if host == "discord.com":
+            self.discord_messages.append(json.loads(request.content))
+            if self.discord_error is not None:
+                raise self.discord_error
+            return httpx.Response(self.discord_status)
         if "incident-manager" in host:
             if request.method == "POST" and url.path == f"/incidents/{self.incident['id']}/rca":
+                if self.rca_store_status != 201:
+                    return httpx.Response(self.rca_store_status, json={"detail": "refused"})
                 if request.headers.get("authorization") != f"Bearer {self.rca_token}":
                     return httpx.Response(401, json={"detail": "Missing or invalid bearer token"})
                 self.stored_reports.append(json.loads(request.content))
                 return httpx.Response(201, json={"id": len(self.stored_reports)})
+            if request.method == "GET" and url.path == "/incidents":
+                # GET /incidents?status=...&source=... (the 5.4 loop)
+                if self.list_status != 200:
+                    return httpx.Response(self.list_status, text="down")
+                items = [i for i in self.incident_list
+                         if i["status"] == params.get("status") and i["source"] == params.get("source")]
+                return httpx.Response(200, json={"items": items, "total": len(items), "limit": 200, "offset": 0})
+            if request.method == "GET" and url.path == f"/incidents/{self.incident['id']}/rca":
+                if self.rca_lookup_status != 200:
+                    return httpx.Response(self.rca_lookup_status, text="error")
+                if self.stored_reports or self.has_manual_rca:
+                    return httpx.Response(200, json={"method": "rules-v1"})
+                return httpx.Response(404, json={"detail": "not investigated yet"})
             if url.path == f"/incidents/{self.incident['id']}":
                 return httpx.Response(200, json=self.incident)
             return httpx.Response(404, json={"detail": "not found"})

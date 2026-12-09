@@ -98,8 +98,8 @@ jobs:
       # Git until it is explicitly approved (docs/investigator.md, "AI second opinion").
       - name: No paid AI provider in deploy settings
         run: |
-          if grep -rnE 'LLM_PROVIDER:[[:space:]]*"?anthropic|ANTHROPIC_API_KEY' deploy/helm/values/; then
-            echo "::error::LLM_PROVIDER=anthropic / ANTHROPIC_API_KEY must not be set in deploy/helm/values (not approved)"
+          if grep -rnE 'LLM_PROVIDER:[[:space:]]*"?anthropic|ANTHROPIC_API_KEY|AUTO_INVESTIGATION_ALLOW_PAID_AI' deploy/helm/values/; then
+            echo "::error::LLM_PROVIDER=anthropic / ANTHROPIC_API_KEY / AUTO_INVESTIGATION_ALLOW_PAID_AI must not be set in deploy/helm/values (not approved)"
             exit 1
           fi
       - uses: azure/setup-helm@v5

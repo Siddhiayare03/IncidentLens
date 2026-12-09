@@ -38,6 +38,8 @@ $Apps = @('incidentlens-root', 'orders', 'payments', 'inventory', 'incident-mana
 $Services = @('orders', 'payments', 'inventory', 'incident-manager', 'investigator')
 # Services that always receive traffic (from the traffic generator), so they always have logs and traces.
 $BusyServices = @('orders', 'payments', 'inventory')
+# Optional: everything works without it, minus one feature (5.4: the Discord RCA message).
+$OptionalSecrets = @{ 'incidentlens' = @('investigator-discord') }
 $RequiredSecrets = [ordered]@{
     'incidentlens' = @('postgres-credentials', 'orders-db-credentials', 'incident-manager-webhook', 'investigator-rca-token')
     'monitoring'   = @('alertmanager-discord', 'incident-manager-webhook', 'grafana-admin')
@@ -273,6 +275,12 @@ Invoke-Check 'investigator' {
         Add-Result 'investigator' 'FAIL' "LLM_PROVIDER=$provider - paid AI is configured; the demo must use fake"
     } elseif ($provider -ne 'fake') { Add-Result 'investigator' 'WARN' "v$($h.version), LLM_PROVIDER=$provider (the demo expects fake)" }
     else { Add-Result 'investigator' 'PASS' "v$($h.version), LLM_PROVIDER=fake (no paid API calls)" }
+    # 5.4: new incidents are investigated automatically; paid AI must stay off for those runs.
+    if ($vars['AUTO_INVESTIGATION_ALLOW_PAID_AI'] -eq 'true') {
+        Add-Result 'investigator' 'FAIL' 'AUTO_INVESTIGATION_ALLOW_PAID_AI=true - automatic runs could spend money'
+    } elseif ($vars['AUTO_INVESTIGATION_ENABLED'] -eq 'true') {
+        Add-Result 'investigator' 'PASS' 'automatic investigation on (new incidents get an RCA within ~1 min)'
+    } else { Add-Result 'investigator' 'WARN' 'automatic investigation off: investigate by hand (docs/demo.md, step 5)' }
 }
 
 # 13. Secrets: they exist (names only - values are never read or printed).
@@ -283,6 +291,11 @@ Invoke-Check 'Secrets' {
         $missing = @($RequiredSecrets[$ns] | Where-Object { $_ -notin $names })
         if ($missing.Count) { Add-Result 'Secrets' 'FAIL' "$ns : missing $($missing -join ', ') (see docs/demo.md, 'If the preflight fails')" }
         else { Add-Result 'Secrets' 'PASS' "$ns : $($RequiredSecrets[$ns] -join ', ')" }
+        foreach ($optional in @($OptionalSecrets[$ns])) {
+            if ($optional -and $optional -notin $names) {
+                Add-Result 'Secrets' 'WARN' "$ns : $optional missing - no automatic RCA messages in Discord (docs/investigator.md, 'Discord messages')"
+            } elseif ($optional) { Add-Result 'Secrets' 'PASS' "$ns : $optional (optional)" }
+        }
     }
 }
 

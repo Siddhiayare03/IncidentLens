@@ -73,6 +73,9 @@ class RcaReport(BaseModel):
     llm: LlmRun | None = Field(default=None, description="The AI step: used, skipped, failed or rejected")
     agreement: Agreement | None = Field(
         default=None, description="Rules vs AI root cause, when the AI answer was used")
+    # ---- 5.4: who started it. Kept inside the stored report (incident-manager unchanged).
+    trigger: Literal["manual", "auto"] = Field(
+        default="manual", description="manual: POST /investigations. auto: the 5.4 loop (app/auto.py)")
 
     def stored_summary(self) -> dict:
         """The body of POST /incidents/{id}/rca: key fields, plus the whole report."""
