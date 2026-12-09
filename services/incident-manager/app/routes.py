@@ -9,6 +9,7 @@ from opentelemetry import trace
 from sqlalchemy.orm import Session
 
 from app import incidents, postmortem
+from app.auth import require_rca_token
 from app.config import Settings, get_settings
 from app.db import get_session
 from app.db_models import Incident as IncidentRow
@@ -20,6 +21,8 @@ from app.models import (
     IncidentStats,
     IncidentUpdate,
     NoteCreate,
+    RcaCreate,
+    RcaReport,
     Severity,
     Source,
     Status,
@@ -127,5 +130,34 @@ def postmortem_draft(
     with tracer.start_as_current_span("incidents.postmortem") as span:
         span.set_attribute("incident.id", str(incident_id))
         markdown = postmortem.render(incident, runbook_base_url=settings.runbook_base_url,
-                                     generated_at=incidents.now())
+                                     generated_at=incidents.now(),
+                                     rca=incidents.latest_rca(incident))
     return Response(content=markdown, media_type="text/markdown; charset=utf-8")
+
+
+@router.post("/{incident_id}/rca", response_model=RcaReport, status_code=status.HTTP_201_CREATED,
+             dependencies=[Depends(require_rca_token)],
+             responses={401: {"description": "Missing or invalid token"},
+                        404: {"description": "Incident not found"}})
+def add_rca(incident_id: uuid.UUID, data: RcaCreate, session: SessionDep):
+    """Store a root cause analysis report (sent by the investigator, with RCA_TOKEN).
+
+    Adds an `rca_attached` event to the timeline; the incident's status doesn't change.
+    """
+    incident = _get_or_404(session, incident_id)
+    rca = incidents.add_rca(session, incident, data)
+    logger.info("Incident %s: RCA %s (%s, %s)", incident_id, data.conclusion,
+                data.root_cause or "-", data.method, extra={"incident_id": str(incident_id)})
+    return rca
+
+
+@router.get("/{incident_id}/rca", response_model=RcaReport,
+            responses={404: {"description": "Incident not found, or not investigated yet"}})
+def get_rca(incident_id: uuid.UUID, session: SessionDep):
+    """The newest RCA report for this incident (older ones stay in the database)."""
+    incident = _get_or_404(session, incident_id)
+    rca = incidents.latest_rca(incident)
+    if rca is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"Incident '{incident_id}' has no RCA report yet")
+    return rca

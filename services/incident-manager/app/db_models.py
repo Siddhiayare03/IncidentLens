@@ -1,9 +1,10 @@
 """Database tables, described as Python classes (SQLAlchemy ORM).
 
-Three tables:
+Four tables:
 - incidents:        one row per incident (its current state).
 - incident_events:  the timeline: one row per thing that happened to an incident.
 - incident_alerts:  the Alertmanager alerts attached to an incident (Milestone 4.3).
+- rca_reports:      root cause analysis reports from the investigator (Milestone 5.2).
 
 These classes describe the tables for Python code. The tables themselves are created
 and changed by the Alembic migrations in migrations/versions/. A test checks the two
@@ -16,7 +17,8 @@ type): adding a value later is a simple migration that replaces the constraint.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Identity, Index, String, Text, UniqueConstraint, text
+from sqlalchemy import (CheckConstraint, DateTime, Float, ForeignKey, Identity, Index, String, Text,
+                        UniqueConstraint, text)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -24,8 +26,9 @@ SEVERITIES = ("sev1", "sev2", "sev3", "sev4")
 STATUSES = ("open", "acknowledged", "resolved", "closed")
 SOURCES = ("manual", "alertmanager")
 EVENT_KINDS = ("created", "status_changed", "severity_changed", "note",
-               "alert_firing", "alert_resolved", "start_time_changed")
+               "alert_firing", "alert_resolved", "start_time_changed", "rca_attached")
 ALERT_STATUSES = ("firing", "resolved")
+RCA_CONCLUSIONS = ("root_cause", "inconclusive")
 # Statuses in which an incident still needs attention. Alerts attach only to these.
 ACTIVE_STATUSES = ("open", "acknowledged")
 
@@ -70,6 +73,11 @@ class Incident(Base):
     alerts: Mapped[list["IncidentAlert"]] = relationship(
         back_populates="incident",
         order_by="IncidentAlert.id",
+        cascade="all, delete-orphan",
+    )
+    rca_reports: Mapped[list["RcaReport"]] = relationship(
+        back_populates="incident",
+        order_by="RcaReport.id",
         cascade="all, delete-orphan",
     )
 
@@ -138,4 +146,37 @@ class IncidentAlert(Base):
         CheckConstraint(_in("status", ALERT_STATUSES), name="ck_incident_alerts_status"),
         UniqueConstraint("fingerprint", "starts_at", name="uq_incident_alerts_fingerprint_starts_at"),
         Index("ix_incident_alerts_incident_id", "incident_id"),
+    )
+
+
+class RcaReport(Base):
+    """One root cause analysis of an incident, as the investigator sent it.
+
+    An incident can be investigated more than once (e.g. after more evidence came in): every
+    report is kept, the newest is the current one. The few fields people filter and read are
+    columns; the whole structured report (hypotheses, evidence...) is kept as JSONB.
+    """
+
+    __tablename__ = "rca_reports"
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    method: Mapped[str] = mapped_column(String(50))             # e.g. rules-v1
+    conclusion: Mapped[str] = mapped_column(String(20))         # root_cause | inconclusive
+    root_cause: Mapped[str | None] = mapped_column(String(63))  # cause key, e.g. oom
+    title: Mapped[str | None] = mapped_column(String(200))
+    confidence: Mapped[float | None] = mapped_column(Float)
+    summary: Mapped[str] = mapped_column(Text)
+    report: Mapped[dict] = mapped_column(JSONB)
+
+    incident: Mapped[Incident] = relationship(back_populates="rca_reports")
+
+    __table_args__ = (
+        CheckConstraint(_in("conclusion", RCA_CONCLUSIONS), name="ck_rca_reports_conclusion"),
+        CheckConstraint("confidence IS NULL OR (confidence >= 0 AND confidence <= 1)",
+                        name="ck_rca_reports_confidence"),
+        Index("ix_rca_reports_incident_id", "incident_id"),
     )

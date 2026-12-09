@@ -5,13 +5,16 @@ docs/postmortems/TEMPLATE.md (a test keeps them in step). Everything the databas
 filled in: times, durations, the timeline, the alerts with their runbooks. Sections that need
 human judgement (root cause, lessons, action items) are left as TODO placeholders.
 
-Read-only, no AI: Phase 5's RCA report may later fill the root-cause section.
+If the investigator has analysed the incident (Milestone 5.2), the newest RCA report is shown
+in the root-cause section as the *probable* cause, with its evidence. A person still confirms
+or corrects it: the TODO stays.
 """
 
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
-from app.db_models import Incident
+from app.db_models import Incident, RcaReport
 
 # Section headings, in order. Keep in step with docs/postmortems/TEMPLATE.md.
 SECTIONS = (
@@ -76,7 +79,37 @@ def _todo(hint: str) -> str:
     return f"_TODO: {hint}_"
 
 
-def render(incident: Incident, *, runbook_base_url: str, generated_at: datetime) -> str:
+def _rca_lines(rca: RcaReport, runbook_base_url: str) -> list[str]:
+    """The RCA report, as a few lines for the root-cause section."""
+    report: dict[str, Any] = rca.report if isinstance(rca.report, dict) else {}
+    lines = [f"**From the automated investigation** ({_text(rca.method)}, "
+             f"{_time(rca.created_at)} UTC). Not confirmed by a person yet.", ""]
+    if rca.conclusion == "root_cause":
+        confidence = f", confidence {rca.confidence:.0%}" if rca.confidence is not None else ""
+        lines.append(f"- **Probable root cause:** {_text(rca.title)} (`{_text(rca.root_cause)}`{confidence})")
+    else:
+        lines.append("- **Probable root cause:** inconclusive, the evidence was not enough.")
+    lines.append(f"- **Summary:** {_text(rca.summary)}")
+
+    root = report.get("root_cause") if isinstance(report.get("root_cause"), dict) else {}
+    evidence = {str(e.get("id")): e for e in report.get("evidence", []) if isinstance(e, dict)}
+    ids = [str(i) for i in root.get("triggered_by", []) + root.get("supporting", [])]
+    if ids:
+        lines.append("- **Evidence:**")
+        for item_id in ids:
+            summary = evidence.get(item_id, {}).get("summary", "(not in the report)")
+            lines.append(f"  - [{_text(item_id)}] {_text(str(summary))}")
+    for change in report.get("contributing", []):
+        if isinstance(change, dict):
+            lines.append(f"- **Set off by:** {_text(change.get('title'))}")
+    if root.get("runbook"):
+        lines.append(f"- **Runbook:** {_runbook_link(root.get('runbook'), runbook_base_url)}")
+    lines += ["", f"The whole report, with every hypothesis: `GET /incidents/{rca.incident_id}/rca`.", ""]
+    return lines
+
+
+def render(incident: Incident, *, runbook_base_url: str, generated_at: datetime,
+           rca: RcaReport | None = None) -> str:
     """The Markdown postmortem draft for one incident."""
     lines: list[str] = []
     add = lines.append
@@ -172,8 +205,13 @@ def render(incident: Incident, *, runbook_base_url: str, generated_at: datetime)
 
     add("## Root cause")
     add("")
-    add(_todo("the underlying cause, with the evidence (log lines, metrics, events). "
-              "Ask \"why?\" until you reach something you can fix."))
+    if rca is not None:
+        lines.extend(_rca_lines(rca, runbook_base_url))
+        add(_todo("confirm or correct the probable cause above, and add the evidence you checked. "
+                  "Ask \"why?\" until you reach something you can fix."))
+    else:
+        add(_todo("the underlying cause, with the evidence (log lines, metrics, events). "
+                  "Ask \"why?\" until you reach something you can fix."))
     add("")
 
     add("## Contributing factors")

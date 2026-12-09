@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Where Kubernetes mounts the pod's ServiceAccount token and the cluster's CA certificate.
@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     service_name: str = "investigator"
-    service_version: str = "0.1.0"
+    service_version: str = "0.2.0"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_format: Literal["text", "json"] = "text"
     tracing_enabled: bool = False
@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     max_window_hours: int = Field(default=6, ge=1, le=48)
     # Each call to a data source gives up after this long; that source then reports an error.
     http_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+
+    # ---- Storing the RCA report (Milestone 5.2) ----
+    # incident-manager only accepts reports with "Authorization: Bearer <token>". In the
+    # cluster it comes from the hand-made Secret `investigator-rca-token` (docs/investigator.md).
+    # Not set: investigations still run and return their report, but it is not stored.
+    rca_token: SecretStr | None = Field(default=None, min_length=16)
 
 
 @lru_cache

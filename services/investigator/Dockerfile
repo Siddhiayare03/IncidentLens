@@ -5,7 +5,11 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    LANGSMITH_TRACING=false
+
+# LANGSMITH_TRACING=false: LangGraph can send run traces to LangSmith (a hosted service).
+# Never: incident data stays in the cluster. Our own traces go to Tempo (OpenTelemetry).
 
 WORKDIR /app
 

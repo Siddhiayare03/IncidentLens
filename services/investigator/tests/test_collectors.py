@@ -210,7 +210,7 @@ def test_events_only_for_this_service_and_window(make_ctx):
 def test_new_version_in_window_shows_what_changed(make_ctx):
     rollouts = by_kind(run(kubernetes.collect(make_ctx())), "k8s.rollouts")
     assert rollouts.signal == "abnormal"
-    changes = rollouts.data["changes_in_newest"]
+    changes = rollouts.data["changes_in_window"]
     assert "payments: env CHAOS_MEMORY_LEAK_MB_PER_MIN added (30)" in changes
     # A secret-looking variable is never shown, even when it changed.
     assert all("old" not in c and "new" not in c for c in changes)
@@ -221,8 +221,25 @@ def test_image_change_is_described(make_ctx, world):
         replicaset(1, iso(8, 0), [], image="ghcr.io/x/payments:sha-1"),
         replicaset(2, iso(9, 55), [], image="ghcr.io/x/payments:does-not-exist"),
     ]
-    changes = by_kind(run(kubernetes.collect(make_ctx())), "k8s.rollouts").data["changes_in_newest"]
+    changes = by_kind(run(kubernetes.collect(make_ctx())), "k8s.rollouts").data["changes_in_window"]
     assert changes == ["payments: image ghcr.io/x/payments:sha-1 -> ghcr.io/x/payments:does-not-exist"]
+
+
+def test_a_bad_version_is_found_even_after_newer_deploys(make_ctx, world):
+    # Revision 2 (bad image) was created in the window; revision 3 rolled back to the old
+    # template later. Kubernetes re-uses revision 1's ReplicaSet for a rollback: it keeps its
+    # old creation time and only gets the new revision number.
+    good = replicaset(3, iso(8, 0), [], image="ghcr.io/x/payments:sha-1")
+    good["metadata"]["name"] = "payments-rs1"
+    world.kube["/apis/apps/v1/namespaces/incidentlens/replicasets"]["items"] = [
+        good, replicaset(2, iso(9, 55), [], image="ghcr.io/x/payments:does-not-exist"),
+    ]
+    rollouts = by_kind(run(kubernetes.collect(make_ctx())), "k8s.rollouts")
+    assert rollouts.signal == "abnormal"
+    assert rollouts.data["history"][0]["revision"] == 3
+    assert [r["revision"] for r in rollouts.data["rollouts_in_window"]] == [2]
+    assert rollouts.data["changes_in_window"] == [
+        "payments: image ghcr.io/x/payments:sha-1 -> ghcr.io/x/payments:does-not-exist"]
 
 
 def test_old_rollout_is_normal(make_ctx, world):
@@ -269,3 +286,23 @@ def test_message_template(text, expected):
 ])
 def test_format_value(value, unit, expected):
     assert format_value(value, unit) == expected
+
+
+def test_up_checks_turn_a_vanished_series_into_zero():
+    # A restarting postgres pod takes its exporter along: pg_up has a gap, not a 0 (2026-12-07).
+    checks = {c.kind: c for c in prometheus.checks_for("orders", "incidentlens")}
+    for kind in ("metric.scrape_up", "metric.postgres_up"):
+        assert checks[kind].expr.endswith(" or on () (0 * max(up))")
+    assert "or on ()" not in checks["metric.error_ratio"].expr
+
+
+@pytest.mark.parametrize("before, during_min, during_max, last, signal", [
+    (1.0, 0.0, 1.0, 1.0, "abnormal"),   # up, then gone for a while (restart)
+    (1.0, 1.0, 1.0, 1.0, "normal"),     # up all along
+    (0.0, 0.0, 0.0, 0.0, "info"),       # never seen in the window: not "down"
+    (None, 0.0, 1.0, 1.0, "abnormal"),  # no data before, but came up and dropped again
+])
+def test_went_down_needs_the_target_to_have_been_up(before, during_min, during_max, last, signal):
+    stats = prometheus.Stats(before_avg=before, during_max=during_max, during_min=during_min,
+                             last=last, max_at=None)
+    assert prometheus.went_down(stats) == signal

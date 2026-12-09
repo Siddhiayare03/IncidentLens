@@ -66,6 +66,8 @@ Base address: `http://localhost:8004` (locally, or through port-forward). Intera
 | `POST /webhooks/alertmanager` | For Alertmanager only: alert notifications ([below](#alertmanager-webhook)). Needs `Authorization: Bearer <token>` | 200 + what was done per alert | 401, 422, 503 |
 | `POST /incidents/{id}/notes` | Add a note to the timeline (allowed even when closed) | 201 + the event | 404, 422 |
 | `GET /incidents/{id}/postmortem` | A postmortem draft in Markdown, pre-filled from the incident ([below](#postmortem-drafts)). Read-only | 200 `text/markdown` | 404, 422 |
+| `POST /incidents/{id}/rca` | For the investigator only: store an RCA report ([below](#rca-reports)). Needs `Authorization: Bearer <RCA token>` | 201 + the stored report | 401, 404, 422 |
+| `GET /incidents/{id}/rca` | The newest RCA report of the incident | 200 | 404 (no incident, or not investigated yet), 422 |
 | `GET /health` | Liveness: the process is up (does **not** check the database) | 200 | |
 | `GET /ready` | Readiness: runs `SELECT 1` on the database | 200 | 503 database unreachable |
 | `GET /metrics` | Prometheus metrics | 200 | |
@@ -253,8 +255,9 @@ Invoke-RestMethod "http://localhost:8004/incidents/stats?days=7" | ConvertTo-Jso
 |---|---|
 | Service, severity, status, source | Summary, user impact, error budget used |
 | Time to detect / acknowledge / recover for **this** incident | How it was detected, could it be sooner |
-| The timeline: "problem began" plus every recorded event, with who did it | Root cause, with evidence |
+| The timeline: "problem began" plus every recorded event, with who did it | Root cause, with evidence (confirming the **probable** cause, if the investigator found one) |
 | The alerts: category, severity, fired/ended, a link to each runbook | Contributing factors, what went well/poorly |
+| The newest RCA report: probable root cause, confidence, the evidence lines it cites, what set it off, its runbook | |
 | | Action items, lessons learned |
 
 ```powershell
@@ -264,13 +267,39 @@ Invoke-WebRequest "http://localhost:8004/incidents/<id>/postmortem" -OutFile doc
 How to complete and review it: [postmortems/README.md](postmortems/README.md).
 
 Design decisions:
-- **Read-only and deterministic, no AI.** The same incident always gives the same draft (apart from the "generated on" time). In Phase 5 the AI's RCA report can fill the root-cause section, but the draft works without it.
+- **Read-only and deterministic.** The same incident always gives the same draft (apart from the "generated on" time). Since 0.8.0 the root-cause section shows the newest RCA report, marked "Not confirmed by a person yet", and keeps a TODO to confirm or correct it; without a report the section is a plain TODO. Text from the report is escaped like all other text.
 - **Drafts are not stored.** The finished postmortem lives in Git as Markdown, reviewed through a pull request like code, which is where engineers read and search them.
 - **The timeline keeps the recorded order** (event ids). Re-sorting by time could swap two events written in the same request microseconds apart. Only the "problem began" row (`started_at`) is slotted in by time.
 - **User text is escaped.** Titles, notes and actors come from people; a `|` or a line break would break a Markdown table, so they're neutralised.
 - **Runbook links only for repository paths** (`docs/runbooks/x.md`), joined to `RUNBOOK_BASE_URL` (default: this repository on GitHub). Anything else in an alert's `runbook` annotation is shown as plain text, never as a link.
 - **Warns when not resolved.** A draft of an open incident has no recovery time and an incomplete timeline; it says so at the top.
 - **The template and the draft can't drift apart.** A test compares their `##` headings.
+
+## RCA reports
+
+Since 0.8.0 (Milestone 5.2). The investigator ([investigator.md](investigator.md)) analyses an
+incident and sends its report here; incident-manager stores it with the incident.
+
+- **Who may write:** only callers with the RCA token (`RCA_TOKEN`, from the Secret
+  `investigator-rca-token`, created with `New-RcaToken` in investigator.md). It is a different
+  token from the Alertmanager webhook's: the webhook's token can't store reports, and the RCA
+  token can't send alerts (tests check both).
+- **What is stored:** `method` (e.g. `rules-v1`), `conclusion` (`root_cause` or
+  `inconclusive`), `root_cause` (e.g. `oom`), `title`, `confidence` (0–1), `summary`, and the
+  whole structured `report` (hypotheses, evidence) as JSONB, at most 512 KiB.
+  A report that is inconsistent (a `root_cause` conclusion without a cause, or the reverse) is
+  rejected with 422.
+- **Every report is kept**; `GET /incidents/{id}/rca` returns the newest. An incident can be
+  investigated again, e.g. when more evidence has come in.
+- **Advice, not action:** storing a report adds an `rca_attached` event to the timeline
+  (`RCA (rules-v1): probable root cause oom (95% confidence)`, actor `investigator`) and
+  changes nothing else: not the status, not the severity. People decide.
+- **Metric:** `incident_rca_reports_total{conclusion}`.
+
+```powershell
+# The newest report of an incident, through the API server (no port-forward needed)
+kubectl --context kind-incidentlens get --raw "/api/v1/namespaces/incidentlens/services/incident-manager:8004/proxy/incidents/<id>/rca"
+```
 
 ## Data model
 
@@ -283,7 +312,8 @@ incidents                                  incident_events (the timeline)
 │ status    open..closed CHECK │           │ kind  created|status_changed| │
 │ source  manual|alertmanager  │           │  severity_changed|note|       │
 │ dedup_key (service; unique   │           │  alert_firing|alert_resolved| │
-│   while open/acknowledged)   │           │  start_time_changed           │
+│   while open/acknowledged)   │           │  start_time_changed|          │
+│                              │           │  rca_attached (5.2)           │
 │ started_at   (problem began) │           │ message, actor               │
 │ detected_at  (alert fired)   │           └──────────────────────────────┘
 │ created_at   (recorded)      │
@@ -294,6 +324,16 @@ incidents                                  incident_events (the timeline)
                                             │ category, severity (classified) │
                                             │ labels, annotations (JSONB)   │
                                             │ ends_at, last_seen_at         │
+                                            └──────────────────────────────┘
+                                            rca_reports (5.2), 1 incident : * reports
+                                            ┌──────────────────────────────┐
+                                            │ id integer PK, incident_id FK │
+                                            │ created_at, method            │
+                                            │ conclusion root_cause|        │
+                                            │   inconclusive  CHECK         │
+                                            │ root_cause, title             │
+                                            │ confidence 0..1  CHECK        │
+                                            │ summary, report (JSONB)       │
                                             └──────────────────────────────┘
 ```
 
@@ -317,12 +357,13 @@ services/incident-manager/
 │   ├── incidents.py     Business rules: create, lifecycle, timeline, stats
 │   ├── alert_ingest.py  Alerts → incidents: dedup, correlation, reopen, auto-resolve (4.3)
 │   ├── classification.py  Severity rule: category × service tier (4.3)
-│   ├── webhook.py       POST /webhooks/alertmanager + bearer token check (4.3)
-│   ├── postmortem.py    Incident → Markdown postmortem draft (4.4)
+│   ├── webhook.py       POST /webhooks/alertmanager (4.3)
+│   ├── auth.py          Bearer token checks: webhook token, RCA token (5.2)
+│   ├── postmortem.py    Incident → Markdown postmortem draft (4.4), with the RCA report (5.2)
 │   ├── routes.py        HTTP endpoints → incidents.py
 │   ├── migrate.py       `python -m app.migrate`: wait for the DB, then apply migrations
 │   └── metrics.py, middleware.py, logging_config.py, tracing.py   (same as the other services)
-├── migrations/          Alembic: env.py + versions/0001_create_incidents.py, 0002_alert_incidents.py
+├── migrations/          Alembic: env.py + versions/0001_create_incidents.py, 0002_alert_incidents.py, 0003_rca_reports.py
 ├── alembic.ini
 └── tests/               pytest against a real PostgreSQL (testcontainers)
 ```
@@ -349,6 +390,11 @@ Migration `0002` (Milestone 4.3) was the first change to a database with data in
 are nullable or have a default, and the CHECK constraint on event kinds was replaced. A test
 upgrades a database that already holds incidents, inserts a row the way the *previous* code
 version would (without `source`), and downgrades again.
+
+Migration `0003` (Milestone 5.2) adds the `rca_reports` table and the `rca_attached` event
+kind (the CHECK constraint is replaced, like in 0002). The 0.7.0 code works on the new schema,
+so rolling back the app alone is safe. A test upgrades from 0002 with data in the database,
+checks the new constraints, and downgrades again (removing `rca_attached` events first).
 
 To change the schema:
 
@@ -395,7 +441,7 @@ The tests use a **real PostgreSQL**: [testcontainers](https://testcontainers.com
 throwaway `postgres:19.0-trixie` container for the run and removes it afterwards, on your PC and
 in GitHub Actions. **Docker Desktop must be running.**
 - The first run downloads the image.
-- After that, the 166 tests take about 30 s.
+- After that, the 193 tests take about 30 s.
 
 They cover:
 - every endpoint, filter and paging
@@ -409,6 +455,7 @@ They cover:
 - severity classification, including that every alert rule in the repository is classified
 - MTTD / MTTA / MTTR statistics and `started_at` corrections
 - postmortem drafts: every section filled or TODO, durations, timeline order, escaping of user text, safe runbook links, and the same headings as `docs/postmortems/TEMPLATE.md`
+- RCA reports: token (missing, wrong, the webhook's), validation and size limit, newest wins, timeline event, metric, cascade delete, the postmortem's probable-cause section and escaping of report text, migration 0003
 
 Why not SQLite? It differs from Postgres in types, time zones and constraints, so tests could pass
 on SQLite and fail in production.
@@ -419,6 +466,7 @@ Nothing extra was needed, because the service uses the same building blocks as t
 - **Metrics:** the Service Overview dashboard, the SLO rules and the alerts (ServiceDown, error rate, latency...) include `incident-manager` automatically. Business metrics:
   - `incidents_created_total{severity}`
   - `incident_status_changes_total{status}`
+  - `incident_rca_reports_total{conclusion}` (5.2)
 - **Logs:** JSON lines in Loki, `{namespace="incidentlens", app="incident-manager"}`. Incident log lines carry `incident_id`.
 - **Traces:** each request in Tempo contains one span per SQL query (`SELECT incidents`, `INSERT incidents`...), with the SQL text. This shows exactly where a slow request spent its time.
 
@@ -432,6 +480,7 @@ real traffic (they need more than 0.05 requests per second).
 - Only incident-manager pods can reach Postgres (NetworkPolicy).
 - Input validation on every field: lengths, allowed values, a time zone on times, no future start times.
 - The webhook requires a bearer token (Secret `incident-manager-webhook`), compared in constant time.
+- Storing RCA reports requires a different bearer token (Secret `investigator-rca-token`), also compared in constant time. A report can't change an incident's status or severity.
 - **The rest of the API has no authentication yet:** it is reachable only inside the cluster (ClusterIP).
 
 ## Troubleshooting

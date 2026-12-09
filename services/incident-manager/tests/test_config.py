@@ -34,3 +34,11 @@ def test_database_url_escapes_special_characters():
 def test_invalid_port_is_rejected():
     with pytest.raises(ValidationError):
         Settings(database_password="x", webhook_token="w" * 16, database_port=70000)
+
+
+def test_rca_token_is_required_and_long(monkeypatch):
+    monkeypatch.delenv("RCA_TOKEN", raising=False)
+    with pytest.raises(ValidationError, match="rca_token"):
+        Settings(_env_file=None, database_password="x", webhook_token="w" * 16)
+    with pytest.raises(ValidationError, match="rca_token"):
+        Settings(_env_file=None, database_password="x", webhook_token="w" * 16, rca_token="short")

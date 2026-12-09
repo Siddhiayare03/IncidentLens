@@ -47,6 +47,19 @@ def above(threshold: float) -> Callable[[Stats], Signal]:
     return judge
 
 
+def went_down(stats: Stats) -> Signal:
+    """For up-style checks (1 = up) whose gaps are filled with 0 (_zero_when_gone).
+
+    Abnormal when it was up at some point in the window and went below 1 during the incident.
+    0 for the WHOLE window means "never seen", not "down": e.g. an exporter added later
+    (postgres had none before 2026-12-07). That is 'info', never a reason to blame it.
+    """
+    was_up = max((v for v in (stats.before_avg, stats.during_max, stats.last) if v is not None), default=0) >= 1
+    if not was_up:
+        return "info"
+    return "abnormal" if stats.during_min is not None and stats.during_min < 1 else "normal"
+
+
 def below(threshold: float) -> Callable[[Stats], Signal]:
     """Abnormal when the value went below `threshold` during the incident."""
     def judge(stats: Stats) -> Signal:
@@ -63,6 +76,17 @@ def traffic_stopped(stats: Stats) -> Signal:
     return "info"
 
 
+def _zero_when_gone(expr: str) -> str:
+    """`expr`, or 0 at moments it has no data while Prometheus was scraping other targets.
+
+    When a pod goes away, its series don't drop to 0: they STOP. A restarting database pod
+    takes its exporter with it, so pg_up has a gap, not a 0, and a gap is invisible in a
+    min/avg. `0 * max(up)` exists only while Prometheus was scraping something, so a gap
+    caused by Prometheus itself being off (cluster stopped, PC asleep) stays a gap.
+    """
+    return f"({expr}) or on () (0 * max(up))"
+
+
 def _per_service(expr_by_pod: str, service: str) -> str:
     """Sum a per-pod expression over the pods that belong to `service`."""
     return (
@@ -77,7 +101,7 @@ def service_checks(service: str, namespace: str) -> list[MetricCheck]:
     pods = f'namespace="{namespace}", container!=""'
     return [
         MetricCheck("metric.scrape_up", f"{service}: Prometheus can scrape it",
-                    f"sum(up{{{sel}}})", "count", below(1), low_is_bad=True),
+                    _zero_when_gone(f"sum(up{{{sel}}})"), "count", went_down, low_is_bad=True),
         MetricCheck("metric.request_rate", f"{service}: requests per second",
                     f"sum(rate(http_requests_total{{{sel}}}[5m]))", "req/s", traffic_stopped),
         MetricCheck("metric.error_ratio", f"{service}: share of requests failing (5xx)",
@@ -113,7 +137,7 @@ def postgres_checks() -> list[MetricCheck]:
     """The database's own health (for postgres, and for the services that use it)."""
     return [
         MetricCheck("metric.postgres_up", "postgres: the exporter can log in (pg_up)",
-                    "max(pg_up)", "count", below(1), low_is_bad=True),
+                    _zero_when_gone("max(pg_up)"), "count", went_down, low_is_bad=True),
         MetricCheck("metric.postgres_connections", "postgres: connections in use, as a share of max_connections",
                     "sum(pg_stat_database_numbackends) / max(pg_settings_max_connections)",
                     "ratio", above(0.8)),

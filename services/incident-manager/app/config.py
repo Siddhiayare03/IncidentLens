@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     service_name: str = "incident-manager"
-    service_version: str = "0.7.0"
+    service_version: str = "0.8.0"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # "text" is easy to read on your PC; "json" is used in Kubernetes so Loki can parse it.
     log_format: Literal["text", "json"] = "text"
@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     # ---------- Alertmanager webhook (Milestone 4.3) ----------
     # Required: Alertmanager must send "Authorization: Bearer <token>" with this value.
     webhook_token: SecretStr = Field(min_length=16)
+
+    # ---------- RCA reports (Milestone 5.2) ----------
+    # Required: the investigator must send "Authorization: Bearer <token>" with this value to
+    # store a report. A different token from the webhook's: each caller can only do its own job.
+    rca_token: SecretStr = Field(min_length=16)
     # Service importance for severity classification (app/classification.py): 1 = most
     # important. Services not listed are tier 2. As an env variable, JSON:
     #   SERVICE_TIERS='{"orders": 1, "payments": 1}'

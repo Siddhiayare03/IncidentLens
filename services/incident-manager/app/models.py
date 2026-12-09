@@ -4,6 +4,7 @@ These are the API's contract. They are separate from the database tables in
 app/db_models.py, so the API can stay stable when the tables change.
 """
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -14,9 +15,10 @@ from pydantic.alias_generators import to_camel
 Severity = Literal["sev1", "sev2", "sev3", "sev4"]
 Status = Literal["open", "acknowledged", "resolved", "closed"]
 EventKind = Literal["created", "status_changed", "severity_changed", "note",
-                    "alert_firing", "alert_resolved", "start_time_changed"]
+                    "alert_firing", "alert_resolved", "start_time_changed", "rca_attached"]
 Source = Literal["manual", "alertmanager"]
 AlertStatus = Literal["firing", "resolved"]
+RcaConclusion = Literal["root_cause", "inconclusive"]
 
 # Who made a change, e.g. "siddhi" or "alertmanager". Free text until there is real login.
 Actor = Field(default="api", min_length=1, max_length=100, examples=["siddhi"])
@@ -232,3 +234,51 @@ class WebhookResult(BaseModel):
 class WebhookResponse(BaseModel):
     processed: int
     results: list[WebhookResult]
+
+
+# ---------- RCA reports (Milestone 5.2) ----------
+
+# The whole report is stored as sent; this keeps one request from filling the database.
+MAX_REPORT_BYTES = 512 * 1024
+
+
+class RcaCreate(BaseModel):
+    """A root cause analysis report, sent by the investigator (POST /incidents/{id}/rca)."""
+
+    method: str = Field(min_length=1, max_length=50, examples=["rules-v1"])
+    conclusion: RcaConclusion
+    root_cause: str | None = Field(default=None, max_length=63, examples=["oom"])
+    title: str | None = Field(default=None, max_length=200)
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    summary: str = Field(min_length=1, max_length=5000)
+    report: dict = Field(description="The full structured report (hypotheses, evidence...)")
+
+    @model_validator(mode="after")
+    def check_consistent(self) -> "RcaCreate":
+        if self.conclusion == "root_cause" and not self.root_cause:
+            raise ValueError("a root_cause conclusion must name the root_cause")
+        if self.conclusion == "inconclusive" and self.root_cause:
+            raise ValueError("an inconclusive report cannot name a root_cause")
+        return self
+
+    @field_validator("report")
+    @classmethod
+    def check_size(cls, value: dict) -> dict:
+        if len(json.dumps(value)) > MAX_REPORT_BYTES:
+            raise ValueError(f"report is larger than {MAX_REPORT_BYTES // 1024} KiB")
+        return value
+
+
+class RcaReport(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    incident_id: uuid.UUID
+    created_at: datetime
+    method: str
+    conclusion: RcaConclusion
+    root_cause: str | None
+    title: str | None
+    confidence: float | None
+    summary: str
+    report: dict
