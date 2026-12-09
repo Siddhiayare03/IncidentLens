@@ -407,6 +407,7 @@ every 30 s:
 | **3 tries** | A failure (incident-manager down, report refused) is retried on the next rounds, then given up with an `ERROR` log and the metric `investigator_auto_investigations_total{result="gave_up"}` |
 | **No paid AI automatically** | Automatic runs never call a paid provider unless `AUTO_INVESTIGATION_ALLOW_PAID_AI=true` (CI rejects it in the values). With `LLM_PROVIDER=anthropic` every new incident would otherwise cost money with nobody asking. The free `fake` is used as configured |
 | **1 replica** | One loop. With two pods both loops could investigate the same incident at the same moment |
+| **Reopened incidents keep their first RCA** | An incident that fires again within incident-manager's 30-minute reopen window is the same incident (flapping); it already has a report, so it isn't investigated again automatically. Re-investigate by hand if the cause may differ |
 | **Needs `RCA_TOKEN`** | Without stored reports there is no record of what is done, so the loop doesn't start (`ERROR` log) |
 
 Manual investigations (`POST /investigations`) work as before, and are marked `"trigger": "manual"`;
@@ -743,6 +744,34 @@ at $4 / $20 per million tokens, 3 000 output tokens typical, 8 000 at most), 12 
 
 So the 11 incidents and drills of a Stage B evaluation would cost roughly $0.80, at most about $2.
 The real counts come from the API in Stage B; these are estimates.
+
+### Automatic investigation in the cluster (2026-12-09, investigator 0.4.0)
+
+**First run, by itself.** The moment 0.4.0 started (17:13:34 UTC) the loop found an `orders`
+incident still open from an earlier drill (`a98bf3ef`, 72 minutes old, no report) and
+investigated it within a second: `bad_image` 90 %, `rules-v1+llm-fake`, `trigger: auto`, AI
+agrees. It stayed open for six more minutes (about 13 rounds): one report, no repeat.
+
+**The bad-image drill** ([chaos.md](chaos.md)), with the Discord Secret in place:
+
+| Step | Time (UTC) | After T0 |
+|---|---|---|
+| Fault injected (T0) | 17:52:26 | 0 |
+| `IncidentLensImagePullFailure` → incident `7d508c4c` opened (sev4) | 17:55:34 | 3m 08s |
+| Automatic RCA stored: `bad_image` 90 %, `rules-v1+llm-fake`, AI agrees | 17:56:07 | 3m 41s (**33 s** after the incident) |
+| 🔎 *Automatic RCA* message in Discord (seen in the channel) | 17:56:08 | 3m 42s |
+| `IncidentLensRolloutStuck` joined the same incident | 17:58:03 | 5m 37s |
+| Drill stopped; `orders` back on its Git image | 18:00:09 | 7m 43s |
+| Incident auto-resolved (✅ in Discord) | 18:00:20 | 7m 54s |
+
+- **No duplicates:** the second alert and about 8 further rounds changed nothing: one
+  `rca_attached` event, `investigator_auto_investigations_total{result="stored"} 1`,
+  `investigator_discord_notifications_total{result="sent"} 1`, `failed` 0.
+- **No secret in logs:** the webhook URL appears 0 times in the investigator's log; the start-up
+  line says only `Discord on; AI fake`.
+- **Time to an RCA** went from "whenever someone runs the command" to 33 s after the incident
+  opened: the 30 s settle time plus about 1 s of investigation, at most one 30 s round later.
+- Preflight after the drill: 32 of 32 checks passed.
 
 ## Troubleshooting
 
