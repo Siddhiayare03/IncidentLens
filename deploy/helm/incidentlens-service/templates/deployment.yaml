@@ -14,6 +14,11 @@ spec:
       labels:
         {{- include "incidentlens-service.labels" . | nindent 8 }}
     spec:
+      {{- if .Values.serviceAccount.create }}
+      serviceAccountName: {{ include "incidentlens-service.name" . }}
+      {{- end }}
+      # No Kubernetes API token in the pod unless the service needs one (values: serviceAccount).
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountToken }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- if .Values.migrations.enabled }}

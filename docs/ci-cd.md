@@ -37,15 +37,15 @@ File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every versio
 
 | Job | What it does | Same as locally |
 |---|---|---|
-| **Tests (orders / payments / inventory / incident-manager)** | Installs Python 3.12 and the service's packages, runs pytest. incident-manager's tests start a throwaway PostgreSQL container (testcontainers; the runners have Docker) | `cd services\orders; pytest` |
+| **Tests (orders / payments / inventory / incident-manager / investigator)** | Installs Python 3.12 and the service's packages, runs pytest. incident-manager's tests start a throwaway PostgreSQL container (testcontainers; the runners have Docker) | `cd services\orders; pytest` |
 | **Tests (loadtest)** | pytest for the load test's own logic (`loadtest/locustfile.py`: which answers count as success, the step stages). No service is called | `cd loadtest; pytest` ([load-testing.md](load-testing.md)) |
 | **Helm charts** | No chaos switch (`CHAOS_*`) in `deploy/helm/values/`; `helm lint` + `helm template` for both charts, with each service's values | [helm.md](helm.md), [chaos.md](chaos.md#safety-rules) |
 | **Alert rules (promtool)** | `promtool check rules` + `promtool test rules` for every file in the monitoring chart (alerts and [SLOs](slo.md)) | [alerts.md](alerts.md#test-the-rules-promtool) |
 | **Alertmanager config (amtool)** | Takes the Alertmanager section out of `kube-prometheus-stack-values.yaml`, runs `amtool check-config` and renders the Discord message for a sample firing and resolved alert (shown on the run's Summary page) | [notifications.md](notifications.md#change-the-message) |
-| **Docker image (orders / payments / inventory / incident-manager)** | Builds each image, scans it with Trivy, and (only on `main` and version tags) pushes it to GHCR. Runs after the checks above pass | `docker build services\orders` |
+| **Docker image (orders / payments / inventory / incident-manager / investigator)** | Builds each image, scans it with Trivy, and (only on `main` and version tags) pushes it to GHCR. Runs after the checks above pass | `docker build services\orders` |
 | **Deploy (update image tags in Git)** | Only on `main`, after the images are pushed: sets `tag: "sha-<commit>"` in `deploy/helm/values/*.yaml` and pushes that commit as `github-actions[bot]`. Argo CD deploys it ([gitops.md](gitops.md)) | – |
 
-That is 10 jobs on a pull request (the 7 checks in parallel, then the 3 image jobs) and 11 on `main` (plus Deploy). A run takes about 2–3 minutes.
+That is 14 jobs on a pull request (9 checks in parallel: 6 test jobs, Helm, alert rules, Alertmanager; then the 5 image jobs) and 15 on `main` (plus Deploy). A run takes about 2–3 minutes.
 
 Design notes:
 
@@ -69,7 +69,9 @@ Run it locally (Git Bash, Docker Desktop running):
 bash scripts/ci/check-image-tags.sh
 ```
 
-Expected output: one `OK  ghcr.io/siddhiayare03/incidentlens-<service>:sha-...` line per service and `Checked 4 image tag(s).` A missing tag prints `MISSING ...` and the exit code is 1.
+Expected output: one `OK  ghcr.io/siddhiayare03/incidentlens-<service>:sha-...` line per service and `Checked N image tag(s).` A missing tag prints `MISSING ...` and the exit code is 1.
+
+**A brand-new service** has no image until its first merge to `main` builds one. Its values file may contain the line `# image-tags-check: skip until the first image is built`: the check then prints `SKIPPED` for that file (and a notice on the run). The pull request that deploys the service (adds its Argo CD app) removes the line, so from then on its tag is checked like every other. Used for the investigator in [Milestone 5.1](investigator.md).
 
 It is **not** a required check on purpose: it only runs when a values file changes, and GitHub keeps waiting for a required check that a `paths:` filter skipped, which would block every other pull request.
 

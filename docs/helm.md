@@ -36,6 +36,14 @@ Added for incident-manager in Milestone 4.2. Services that don't set them render
 | `secretEnv` | Environment variables read from a Kubernetes Secret (`secretKeyRef`), so passwords never appear in Git or in the Deployment | `DATABASE_PASSWORD: {secretName: postgres-credentials, key: app-password}` |
 | `migrations.enabled` + `migrations.command` | An **init container**: runs `command` with the same image, environment and security settings **before** the app starts. The app starts only if it succeeds | `command: ["python", "-m", "app.migrate"]` |
 
+Added in Milestone 5.1 (chart 0.6.0), for the [investigator](investigator.md):
+
+| Value | What it does | Example (`values/investigator.yaml`) |
+|---|---|---|
+| `serviceAccount.create` | Creates a ServiceAccount (the pod's identity for the Kubernetes API) named after the release | `true` |
+| `serviceAccount.automountToken` | Puts the API token into the pod. **Default `false` for every service**: a pod that never calls the Kubernetes API shouldn't carry a token an attacker could steal. Chart 0.6.0 therefore restarts every service once | `true` |
+| `rbac.rules` | A **Role** (this namespace only, never cluster-wide) with these rules, bound to the ServiceAccount. Keep it read-only | `get`, `list` on pods, events, deployments, replicasets, statefulsets |
+
 ## Files
 
 | File | Purpose |

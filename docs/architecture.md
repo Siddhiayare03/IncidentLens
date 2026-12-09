@@ -149,6 +149,26 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - **Orders on PostgreSQL (4.5):** orders stores orders in its own database and role (created by an Argo CD PostSync Job, because the first-start script can't change an existing database), with paged `GET /orders` and 503 on database errors. Its `/ready` deliberately does *not* check the database, so a database outage shows up as 503s that the availability SLO counts, instead of "connection refused" that it can't see. A postgres-exporter sidecar publishes database metrics; `IncidentLensPostgresDown` and `IncidentLensPostgresConnectionsHigh` alert on them. See [database.md](database.md).
 - **Runbooks and postmortems (4.4):** every alert's `runbook` annotation links to a step-by-step procedure in [docs/runbooks/](runbooks/README.md) (shown in Discord). After an incident, `GET /incidents/{id}/postmortem` turns its record (times, timeline, alerts) into a Markdown draft with the sections of [docs/postmortems/TEMPLATE.md](postmortems/TEMPLATE.md); a human completes the root cause and action items and commits it to `docs/postmortems/`. Incident lifecycle: alert → incident → runbook → recovery → postmortem.
 
+## Investigator (Phase 5)
+
+```
+ incident-manager ──GET /incidents/{id}──┐
+                                         ▼
+ POST /investigations/evidence ──► investigator :8005 ──GET──► Kubernetes API (Role: get/list, 1 namespace)
+                                         │        ├──GET──► Prometheus (metrics)
+                                         │        ├──GET──► Loki (error/warning logs)
+                                         │        └──GET──► Tempo (failed/slow traces)
+                                         ▼
+                           evidence bundle E1..En (+ errors per source)
+```
+
+- A separate service, so the reasoning (rules in 5.2, Claude in 5.3) and later the remediation
+  (Phase 6, a different service again) stay apart from incident recording. It is **read-only**
+  and stateless: it stores nothing.
+- Collectors run concurrently; a failing source becomes an `errors` entry, never a crash.
+- The only pod with a Kubernetes API token; the chart gives every other pod none. See
+  [investigator.md](investigator.md).
+
 ## CI/CD and GitOps (Phase 3)
 
 ```
