@@ -18,14 +18,18 @@ env:
   DATABASE_USER: "incident_manager"
 
 # Secrets, from hand-made Secrets (never in Git):
-#   the database password (docs/database.md) and the Alertmanager webhook token
-#   (docs/incident-manager.md, "Alertmanager webhook").
+#   the database password (docs/database.md), the Alertmanager webhook token
+#   (docs/incident-manager.md, "Alertmanager webhook") and the token the investigator uses
+#   to store RCA reports (docs/investigator.md, "Create the RCA token").
 secretEnv:
   DATABASE_PASSWORD:
     secretName: postgres-credentials
     key: app-password
   WEBHOOK_TOKEN:
     secretName: incident-manager-webhook
+    key: token
+  RCA_TOKEN:
+    secretName: investigator-rca-token
     key: token
 
 # Before the app starts: wait for PostgreSQL, then apply any new migrations.

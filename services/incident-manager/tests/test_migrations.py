@@ -23,7 +23,7 @@ def test_database_is_at_the_latest_migration(engine):
     with engine.connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
 
-    assert version == "0002"
+    assert version == "0003"
 
 
 def test_running_migrations_again_is_safe(engine):
@@ -124,5 +124,61 @@ def test_0002_upgrades_a_database_that_already_has_incidents(postgres_settings):
         with engine.connect() as conn:
             assert conn.execute(text("SELECT title FROM incidents")).scalar_one() == "old"
             assert "incident_alerts" not in inspect(conn).get_table_names()
+    finally:
+        engine.dispose()
+
+
+def test_0003_upgrades_and_downgrades_with_data(postgres_settings):
+    """Migration 0003 adds rca_reports and the rca_attached event kind; downgrade removes both."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine
+
+    admin = create_engine(postgres_settings.database_url(), isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text("DROP DATABASE IF EXISTS migration_test_0003"))
+        conn.execute(text("CREATE DATABASE migration_test_0003"))
+    admin.dispose()
+    engine = create_engine(postgres_settings.model_copy(update={"database_name": "migration_test_0003"})
+                           .database_url())
+
+    def migrate_to(target: str, direction=command.upgrade) -> None:
+        config = Config(str(migrate.ALEMBIC_INI))
+        config.attributes["configure_logger"] = False
+        with engine.begin() as conn:
+            config.attributes["connection"] = conn
+            direction(config, target)
+
+    incident = "33333333-3333-3333-3333-333333333333"
+    try:
+        migrate_to("0002")
+        with engine.begin() as conn:
+            conn.execute(text(f"""
+                INSERT INTO incidents (id, title, service, severity, status, started_at, created_at, updated_at)
+                VALUES ('{incident}', 'old', 'orders', 'sev3', 'open', now(), now(), now())
+            """))
+
+        migrate_to("0003")
+        with engine.begin() as conn:
+            conn.execute(text(f"""
+                INSERT INTO incident_events (incident_id, at, kind, message, actor)
+                VALUES ('{incident}', now(), 'rca_attached', 'RCA', 'investigator')
+            """))
+            conn.execute(text(f"""
+                INSERT INTO rca_reports (incident_id, created_at, method, conclusion, summary, report)
+                VALUES ('{incident}', now(), 'rules-v1', 'inconclusive', 's', '{{}}')
+            """))
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(text(f"""
+                    INSERT INTO rca_reports (incident_id, created_at, method, conclusion, confidence, summary, report)
+                    VALUES ('{incident}', now(), 'rules-v1', 'root_cause', 2.0, 's', '{{}}')
+                """))
+
+        migrate_to("0002", command.downgrade)
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT title FROM incidents")).scalar_one() == "old"
+            assert conn.execute(text("SELECT count(*) FROM incident_events WHERE kind = 'rca_attached'")).scalar_one() == 0
+            assert "rca_reports" not in inspect(conn).get_table_names()
     finally:
         engine.dispose()

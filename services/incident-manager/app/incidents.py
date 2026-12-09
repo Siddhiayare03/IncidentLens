@@ -22,9 +22,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db_models import Incident, IncidentEvent
-from app.metrics import INCIDENT_STATUS_CHANGES, INCIDENT_TIME_TO_RESOLVE, INCIDENTS_CREATED
-from app.models import IncidentCreate, IncidentUpdate, NoteCreate
+from app.db_models import Incident, IncidentEvent, RcaReport
+from app.metrics import INCIDENT_STATUS_CHANGES, INCIDENT_TIME_TO_RESOLVE, INCIDENTS_CREATED, RCA_REPORTS
+from app.models import IncidentCreate, IncidentUpdate, NoteCreate, RcaCreate
 
 # For each status: the statuses it may change to.
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
@@ -223,6 +223,35 @@ def add_note(session: Session, incident: Incident, data: NoteCreate) -> Incident
     incident.updated_at = at
     commit(session)
     return incident.events[-1]
+
+
+# ---------- RCA reports (Milestone 5.2) ----------
+
+RCA_ACTOR = "investigator"
+
+
+def add_rca(session: Session, incident: Incident, data: RcaCreate) -> RcaReport:
+    """Store an RCA report and note it in the timeline. The incident's status doesn't change:
+    a report is advice for the people handling the incident, not an action."""
+    at = now()
+    rca = RcaReport(created_at=at, method=data.method, conclusion=data.conclusion,
+                    root_cause=data.root_cause, title=data.title, confidence=data.confidence,
+                    summary=data.summary, report=data.report)
+    incident.rca_reports.append(rca)
+    message = f"RCA ({data.method}): inconclusive"
+    if data.conclusion == "root_cause":
+        message = f"RCA ({data.method}): probable root cause {data.root_cause}"
+        if data.confidence is not None:
+            message += f" ({data.confidence:.0%} confidence)"
+    add_event(incident, "rca_attached", message, RCA_ACTOR, at)
+    incident.updated_at = at
+    after_commit(session, lambda: RCA_REPORTS.labels(data.conclusion).inc())
+    commit(session)
+    return rca
+
+
+def latest_rca(incident: Incident) -> RcaReport | None:
+    return incident.rca_reports[-1] if incident.rca_reports else None
 
 
 # ---------- Reliability statistics ----------

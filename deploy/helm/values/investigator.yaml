@@ -1,4 +1,5 @@
-# Investigator (Phase 5): collects evidence about incidents. READ-ONLY. Guide: docs/investigator.md
+# Investigator (Phase 5): investigates incidents and writes RCA reports. READ-ONLY towards the
+# cluster; the only thing it writes is the report, to incident-manager. Guide: docs/investigator.md
 # Image: built and pushed to GHCR by CI (.github/workflows/ci.yaml, docs/ci-cd.md).
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-investigator
@@ -17,6 +18,15 @@ env:
   LOKI_URL: "http://loki.monitoring.svc:3100"
   TEMPO_URL: "http://tempo.monitoring.svc:3200"
   TARGET_NAMESPACE: "incidentlens"
+  # Never send LangGraph runs to LangSmith (a hosted service): incident data stays here.
+  LANGSMITH_TRACING: "false"
+
+# The token for POST /incidents/{id}/rca. Same hand-made Secret as incident-manager's RCA_TOKEN
+# (both run in this namespace). Never in Git: docs/investigator.md, "Create the RCA token".
+secretEnv:
+  RCA_TOKEN:
+    secretName: investigator-rca-token
+    key: token
 
 # It is the only service that calls the Kubernetes API, so the only one with a token.
 serviceAccount:

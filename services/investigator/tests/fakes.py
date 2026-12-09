@@ -16,6 +16,7 @@ import httpx2 as httpx
 INCIDENT_ID = "11111111-2222-3333-4444-555555555555"
 STARTED = datetime(2026, 12, 9, 10, 6, tzinfo=timezone.utc)
 NOW = datetime(2026, 12, 9, 10, 20, tzinfo=timezone.utc)
+RCA_TOKEN = "test-rca-token-0123456789"
 
 
 def ts(hour: int, minute: int) -> float:
@@ -126,6 +127,9 @@ class FakeWorld:
         self.tempo = copy.deepcopy(TEMPO)
         self.broken: set[str] = set()
         self.requests: list[httpx.Request] = []
+        # incident-manager's side of POST /incidents/{id}/rca
+        self.rca_token = RCA_TOKEN
+        self.stored_reports: list[dict[str, Any]] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -137,6 +141,11 @@ class FakeWorld:
                 return httpx.Response(503, text=f"{name} is down")
 
         if "incident-manager" in host:
+            if request.method == "POST" and url.path == f"/incidents/{self.incident['id']}/rca":
+                if request.headers.get("authorization") != f"Bearer {self.rca_token}":
+                    return httpx.Response(401, json={"detail": "Missing or invalid bearer token"})
+                self.stored_reports.append(json.loads(request.content))
+                return httpx.Response(201, json={"id": len(self.stored_reports)})
             if url.path == f"/incidents/{self.incident['id']}":
                 return httpx.Response(200, json=self.incident)
             return httpx.Response(404, json={"detail": "not found"})

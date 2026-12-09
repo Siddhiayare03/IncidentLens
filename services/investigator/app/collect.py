@@ -61,8 +61,20 @@ async def collect_evidence(
     now: datetime | None = None,
 ) -> EvidenceBundle:
     """Collect all evidence for one incident. Raises IncidentNotFound for an unknown ID."""
-    now = now or datetime.now(timezone.utc)
     incident = await fetch_incident(http, settings, incident_id)
+    return await collect_for_incident(incident, settings, http, kube, now)
+
+
+async def collect_for_incident(
+    incident: dict,
+    settings: Settings,
+    http: httpx.AsyncClient,
+    kube: httpx.AsyncClient,
+    now: datetime | None = None,
+) -> EvidenceBundle:
+    """Collect all evidence for an incident already read from incident-manager."""
+    now = now or datetime.now(timezone.utc)
+    incident_id = UUID(incident["id"])
     window = investigation_window(incident, settings, now)
     ctx = CollectContext(
         incident=incident,

@@ -240,42 +240,65 @@ def _diff(old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> lis
 
 
 def _rollouts_evidence(ctx: CollectContext, replicasets: list[dict[str, Any]], path: str) -> EvidenceDraft:
+    """Every version created inside the window, and what changed compared with the one before.
+
+    Not just the newest version: for a resolved incident, later deploys (the fix, CI) are newer
+    than the version that caused it. Each version is compared with the one CREATED just before
+    it, because a rollback re-uses an old ReplicaSet and only bumps its revision number.
+    """
     versions = []
     for rs in replicasets:
         meta = rs["metadata"]
-        revision = int(meta.get("annotations", {}).get("deployment.kubernetes.io/revision", 0))
-        versions.append((revision, rs))
-    versions.sort(key=lambda v: v[0], reverse=True)
-
-    history = []
-    for revision, rs in versions[:5]:
-        created = rs["metadata"].get("creationTimestamp")
-        history.append({
-            "revision": revision, "replicaset": rs["metadata"]["name"], "created": created,
-            "pods": rs.get("status", {}).get("replicas", 0),
-            "ready": rs.get("status", {}).get("readyReplicas", 0),
-            "images": [s["image"] for s in _template_settings(rs).values()],
-            "created_in_window": _in_window(ctx, parse_time(created)),
+        versions.append({
+            "revision": int(meta.get("annotations", {}).get("deployment.kubernetes.io/revision", 0)),
+            "created": parse_time(meta.get("creationTimestamp")),
+            "rs": rs,
         })
 
-    changes: list[str] = []
-    if len(versions) >= 2:
-        changes = _diff(_template_settings(versions[1][1]), _template_settings(versions[0][1]))
-    newest = history[0] if history else None
-    if newest and newest["created_in_window"]:
-        what = "; ".join(changes) if changes else "no image or environment change (e.g. a restart)"
-        summary = (f"New version (revision {newest['revision']}) created at {newest['created']}, "
-                   f"inside the investigation window. Changed: {what}.")
+    by_creation = sorted((v for v in versions if v["created"] is not None), key=lambda v: v["created"])
+    in_window = []
+    for index, version in enumerate(by_creation):
+        if not _in_window(ctx, version["created"]):
+            continue
+        before = by_creation[index - 1]["rs"] if index > 0 else None
+        rs = version["rs"]
+        in_window.append({
+            "revision": version["revision"], "replicaset": rs["metadata"]["name"],
+            "created": rs["metadata"].get("creationTimestamp"),
+            "images": [c["image"] for c in _template_settings(rs).values()],
+            "changes": _diff(_template_settings(before), _template_settings(rs)) if before else [],
+        })
+
+    history = []
+    for version in sorted(versions, key=lambda v: v["revision"], reverse=True)[:5]:
+        rs = version["rs"]
+        history.append({
+            "revision": version["revision"], "replicaset": rs["metadata"]["name"],
+            "created": rs["metadata"].get("creationTimestamp"),
+            "pods": rs.get("status", {}).get("replicas", 0),
+            "ready": rs.get("status", {}).get("readyReplicas", 0),
+            "images": [c["image"] for c in _template_settings(rs).values()],
+            "created_in_window": _in_window(ctx, version["created"]),
+        })
+
+    changes = [change for rollout in in_window for change in rollout["changes"]]
+    if in_window:
+        described = "; ".join(
+            f"revision {r['revision']} at {r['created']}: "
+            + ("; ".join(r["changes"]) if r["changes"] else "no image or environment change (e.g. a restart)")
+            for r in in_window[:3])
+        summary = f"{len(in_window)} new version(s) created inside the investigation window. {described}."
         signal = "abnormal"
-    elif newest:
-        summary = (f"Newest version: revision {newest['revision']}, created {newest['created']} "
-                   f"(before the window). No rollout during the incident.")
+    elif history:
+        newest = history[0]
+        summary = (f"Newest version: revision {newest['revision']}, created {newest['created']}. "
+                   f"No new version was created during the incident.")
         signal = "normal"
     else:
         summary, signal = "No rollout history (not a Deployment).", "info"
     return EvidenceDraft(source="kubernetes", kind="k8s.rollouts", title=f"{ctx.service}: rollout history",
-                         summary=summary, signal=signal, query=f"GET {path}",
-                         data={"history": history, "changes_in_newest": changes})
+                         summary=summary[:1000], signal=signal, query=f"GET {path}",
+                         data={"history": history, "rollouts_in_window": in_window, "changes_in_window": changes})
 
 
 # ---------------------------------------------------------------- collect

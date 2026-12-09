@@ -152,20 +152,28 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 ## Investigator (Phase 5)
 
 ```
- incident-manager ──GET /incidents/{id}──┐
-                                         ▼
- POST /investigations/evidence ──► investigator :8005 ──GET──► Kubernetes API (Role: get/list, 1 namespace)
-                                         │        ├──GET──► Prometheus (metrics)
-                                         │        ├──GET──► Loki (error/warning logs)
-                                         │        └──GET──► Tempo (failed/slow traces)
-                                         ▼
-                           evidence bundle E1..En (+ errors per source)
+ POST /investigations ──► investigator :8005  (LangGraph workflow, app/graph.py)
+                            triage ─► collect ─► hypothesize ─► verify ─► decide ─► report
+                              │          │
+ incident-manager ◄──GET──────┘          ├──GET──► Kubernetes API (Role: get/list, 1 namespace)
+   GET /incidents/{id}                   ├──GET──► Prometheus (metrics)
+                                         ├──GET──► Loki (error/warning logs)
+                                         └──GET──► Tempo (failed/slow traces)
+
+ report ──POST /incidents/{id}/rca (RCA token)──► incident-manager: rca_reports table,
+                                                  "rca_attached" timeline event,
+                                                  probable cause in the postmortem draft
 ```
 
 - A separate service, so the reasoning (rules in 5.2, Claude in 5.3) and later the remediation
-  (Phase 6, a different service again) stay apart from incident recording. It is **read-only**
-  and stateless: it stores nothing.
-- Collectors run concurrently; a failing source becomes an `errors` entry, never a crash.
+  (Phase 6, a different service again) stay apart from incident recording. It keeps no state of
+  its own: the report is stored by incident-manager, next to the incident it explains.
+- **Read-only towards the cluster.** Its only write is the report, with a token of its own that
+  can do nothing else. A report is advice: it never changes an incident's status.
+- Collectors run concurrently; a failing source becomes an `errors` entry, never a crash, and
+  caps the confidence of every cause that needed it.
+- `rules-v1` is ten known causes with explainable confidence arithmetic. It stays as the
+  baseline the LLM (5.3) is measured against in Phase 6.
 - The only pod with a Kubernetes API token; the chart gives every other pod none. See
   [investigator.md](investigator.md).
 

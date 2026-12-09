@@ -11,6 +11,7 @@ import os
 # the tests never use it (they connect to the test container instead).
 os.environ.setdefault("DATABASE_PASSWORD", "unused-in-tests")
 os.environ.setdefault("WEBHOOK_TOKEN", "test-webhook-token-0123456789")
+os.environ.setdefault("RCA_TOKEN", "test-rca-token-0123456789")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -83,7 +84,7 @@ def engine(postgres_settings: Settings) -> Engine:
 def db_session(engine: Engine) -> Session:
     """A session on an empty database (every test starts clean)."""
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE incidents, incident_events, incident_alerts RESTART IDENTITY"))
+        conn.execute(text("TRUNCATE incidents, incident_events, incident_alerts, rca_reports RESTART IDENTITY"))
     with sessionmaker(bind=engine, expire_on_commit=False)() as session:
         yield session
 
@@ -92,7 +93,7 @@ def db_session(engine: Engine) -> Session:
 def client(engine: Engine) -> TestClient:
     """A test client whose requests use the (emptied) test database."""
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE incidents, incident_events, incident_alerts RESTART IDENTITY"))
+        conn.execute(text("TRUNCATE incidents, incident_events, incident_alerts, rca_reports RESTART IDENTITY"))
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
 
     def test_session():

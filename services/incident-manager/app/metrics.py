@@ -55,3 +55,9 @@ WEBHOOK_ALERTS = Counter(
     "Alerts received from Alertmanager, by what the webhook did with them.",
     ["action"],
 )
+
+RCA_REPORTS = Counter(
+    "incident_rca_reports",
+    "RCA reports stored for incidents, by conclusion (root_cause | inconclusive).",
+    ["conclusion"],
+)
