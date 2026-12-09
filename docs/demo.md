@@ -129,7 +129,8 @@ $inc = (Invoke-RestMethod "$base/incidents?status=open&service=orders").items[0]
 $inc | Format-List id, title, severity, status, source, detected_at
 ```
 
-Expected: `severity sev1` (an outage-type alert on a tier-1 service), `status open`,
+Expected: `severity sev4` (`ImagePullFailure` is a *risk* alert: the old pod still serves, so
+users are not affected yet), `status open`,
 `source alertmanager`.
 
 > *Say:* the alert became an incident automatically. A second alert for the same service would
