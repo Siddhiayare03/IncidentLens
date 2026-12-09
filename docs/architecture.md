@@ -190,6 +190,30 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - The only pod with a Kubernetes API token; the chart gives every other pod none. See
   [investigator.md](investigator.md).
 
+## Remediation (Phase 6, C4)
+
+```
+ RCA report ─► remediator :8006 (pull loop, 15 s) ──propose──► incident-manager: remediations
+                                                               + append-only remediation_audit
+ person ── remediate.ps1 ──approve / reject (approval token)──►        │
+                                                                        ▼ approved
+ remediator ──claim──► pre-checks ──► dry run (C4a) │ one PATCH + recovery check (C4b) ──► result
+                         │
+                         └──GET──► Kubernetes API (Deployments orders/payments/inventory, pods)
+                                   Argo CD Applications (namespace argocd, the same three)
+```
+
+- A **third** separate service. The investigator stays read-only, incident-manager stays the
+  record, and the only code that could ever change a workload is small and does nothing else.
+- **Proposals are automatic, decisions are human.** The approval token exists only in
+  incident-manager and on the person's PC; the remediator's own token can propose and report,
+  never approve.
+- **Pull, not push.** The remediator has no endpoint that starts an action. It takes approved work from
+  incident-manager, claims it atomically, and checks again *at that moment* that the action is still safe.
+- **Allowlist, not commands.** Two actions on three targets, mapped to fixed API requests. RBAC
+  pins every rule to those objects by name. In C4a the Role is read-only, so it is a dry run end to end.
+  See [remediation.md](remediation.md).
+
 ## CI/CD and GitOps (Phase 3)
 
 ```

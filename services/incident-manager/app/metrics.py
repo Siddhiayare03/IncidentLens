@@ -61,3 +61,10 @@ RCA_REPORTS = Counter(
     "RCA reports stored for incidents, by conclusion (root_cause | inconclusive).",
     ["conclusion"],
 )
+
+REMEDIATIONS = Counter(
+    "incident_remediations",
+    "Remediation steps (C4), by status reached: proposed, approved, rejected, expired, running, "
+    "succeeded, failed, refused, dry_run.",
+    ["status"],
+)

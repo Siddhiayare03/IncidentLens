@@ -103,6 +103,15 @@ serviceAccount:
 #         verbs: ["get", "list"]
 rbac:
   rules: []
+  # Rules in OTHER namespaces, one Role + RoleBinding in each (still never cluster-wide).
+  # Used by the remediator to read (C4a) Argo CD Applications in "argocd". Example:
+  #   otherNamespaces:
+  #     argocd:
+  #       - apiGroups: ["argoproj.io"]
+  #         resources: ["applications"]
+  #         resourceNames: ["orders"]
+  #         verbs: ["get"]
+  otherNamespaces: {}
 
 service:
   # ClusterIP = reachable only inside the cluster (use port-forward from your PC).

@@ -6,7 +6,7 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
-> **Current status: Phase 5, the AI investigation engine, is complete with the free offline AI (the paid Claude API is built in but not enabled). Phase 6 in progress: the evaluation is done ([docs/evaluation.md](docs/evaluation.md)); next, controlled remediation.**
+> **Current status: Phase 5, the AI investigation engine, is complete with the free offline AI (the paid Claude API is built in but not enabled). Phase 6 in progress: the evaluation is done ([docs/evaluation.md](docs/evaluation.md)); controlled remediation is built in dry-run mode ([docs/remediation.md](docs/remediation.md)): fixes are proposed, a person approves them, and nothing is executed yet.**
 > Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and every alert also opens (or joins) an incident in the incident-manager service, which deduplicates, classifies severity, auto-resolves and measures MTTD/MTTA/MTTR. Orders and incidents are stored in PostgreSQL, whose own health is monitored too. Every alert links to a step-by-step runbook, and incident-manager drafts the postmortem from the incident's record. Six chaos scenarios have been run and measured, and a Locust load test measured each service's capacity. The investigator service collects the evidence for any incident (Kubernetes, metrics, logs, traces, rollouts), weighs ten known causes against it in a LangGraph workflow, and stores an evidence-backed RCA report with the incident (or says honestly that it is inconclusive). An AI second opinion can sit next to the rules' answer: every claim must cite evidence, plain code checks it, and the rules' conclusion stays official (offline fake in the local cluster; the paid Claude API is not enabled). Every new incident is investigated automatically within about a minute, and the probable cause is posted to Discord under the alert.
 
 **See it work:** [docs/demo.md](docs/demo.md) is a 15-minute demonstration: a real fault becomes an alert, a Discord message, an incident, an RCA report, a recovery and a postmortem draft. `./scripts/demo/preflight.ps1` checks beforehand that everything is ready.
@@ -19,7 +19,8 @@ It watches a small set of sample microservices. This repository contains those s
 | Payments | 8002 | Records payments for orders | `POST /payments`, `GET /payments`, `GET /payments/{id}` |
 | Inventory | 8003 | Tracks stock levels (starts with 3 sample items) | `GET /inventory`, `GET /inventory/{item_id}`, `PUT /inventory/{item_id}` |
 | Investigator | 8005 | Investigates an incident: evidence from Kubernetes, Prometheus, Loki and Tempo, rule-based hypotheses, an RCA report stored in incident-manager, and an optional, evidence-checked AI second opinion. Read-only towards the cluster ([docs/investigator.md](docs/investigator.md)) | `POST /investigations`, `POST /investigations/evidence` |
-| Incident Manager | 8004 | Records incidents and their timelines in PostgreSQL; turns alerts into incidents ([docs/incident-manager.md](docs/incident-manager.md)) | `POST /incidents`, `GET /incidents`, `GET /incidents/{id}`, `PATCH /incidents/{id}`, `POST /incidents/{id}/notes`, `GET /incidents/stats`, `POST /webhooks/alertmanager`, `POST`/`GET /incidents/{id}/rca` |
+| Remediator | 8006 | Proposes an allowlisted fix when an RCA names a cause with one, and carries out fixes **a person approved** (dry run for now: checks and reports, changes nothing). No endpoint can trigger an action ([docs/remediation.md](docs/remediation.md)) | `GET /actions` (the allowlist) |
+| Incident Manager | 8004 | Records incidents and their timelines in PostgreSQL; turns alerts into incidents ([docs/incident-manager.md](docs/incident-manager.md)) | `POST /incidents`, `GET /incidents`, `GET /incidents/{id}`, `PATCH /incidents/{id}`, `POST /incidents/{id}/notes`, `GET /incidents/stats`, `POST /webhooks/alertmanager`, `POST`/`GET /incidents/{id}/rca`, remediations: `POST /incidents/{id}/remediations`, `GET /remediations`, `POST /remediations/{id}/approve` |
 
 Every service also has `GET /health` (liveness: is it working?), `GET /ready` (readiness: can it take requests?), `GET /metrics` (numbers for Prometheus), plus interactive API docs at `http://localhost:<port>/docs`. There is no page at `/` itself, so `http://localhost:8001/` returns `{"detail":"Not Found"}`.
 
@@ -54,6 +55,7 @@ IncidentLens/
 │   ├── load-testing.md       Locust load tests: how to run, measured capacity per service
 │   ├── investigator.md       Incident investigation (Phase 5): evidence, rules, RCA reports, security
 │   ├── evaluation.md         How often the investigator is right: labels, replay, AI guard, results
+│   ├── remediation.md        Controlled remediation (C4): allowlist, approval, pre-checks, audit, setup
 │   └── demo.md               The 15-minute end-to-end demo: preflight, drill, RCA, recovery, postmortem
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
@@ -78,6 +80,7 @@ IncidentLens/
 │   ├── loadtest/loadtest.ps1 Runs a Locust load test in the cluster and prints a capacity table
 │   ├── llm/show-prompt.ps1   Shows the AI request for an incident, its size and cost (sends nothing)
 │   ├── eval/run-eval.ps1     Scores the investigator against the labels; writes eval/results.md
+│   ├── remediation/remediate.ps1  List, show, propose, approve or reject a remediation
 │   ├── demo/preflight.ps1    Read-only check of the whole system before a demo (PASS / WARN / FAIL)
 │   ├── gitops/wait-for-deploy.ps1  Waits until Argo CD runs a Git commit everywhere
 │   └── ci/check-image-tags.sh  Used by CI: do the image tags in deploy/helm/values/ exist?
@@ -111,8 +114,12 @@ IncidentLens/
     │                         the RCA report (app/report.py) and the AI second opinion (app/llm/:
     │                         prompt, clients none/fake/anthropic, answer format, guard, budget),
     │                         and the evaluation (app/evaluate.py, app/eval_synthetic.py)
+    ├── remediator/           Same layout, plus the allowlist (app/actions.py), pre- and recovery
+    │                         checks (app/checks.py), the executor and the pull loop
+    │                         (app/executor.py, app/loop.py), API clients and Discord messages
     └── incident-manager/     Same layout, plus PostgreSQL access (db.py, db_models.py),
-                              Alembic migrations (migrations/) and business rules (incidents.py)
+                              Alembic migrations (migrations/) and business rules (incidents.py,
+                              remediations.py)
 ```
 
 ## Prerequisites
@@ -364,4 +371,4 @@ Settings are checked when the service starts: an invalid value stops the service
 3. CI/CD and GitOps ✅ (CI, image publishing, GitOps with Argo CD, Discord notifications)
 4. SRE and Incident Management ✅ ( SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅, orders on PostgreSQL ✅; chaos scenarios run and measured ✅: [docs/chaos.md](docs/chaos.md); load tests and capacity ✅: [docs/load-testing.md](docs/load-testing.md))
 5. AI Investigation Engine ✅ (evidence collection ✅, rule-based RCA workflow ✅ [docs/investigator.md](docs/investigator.md), AI second opinion with an offline fake ✅, automatic investigation + Discord summary ✅; the real Claude API is built in but not enabled: paid, needs approval)
-6. Evaluation and Controlled Remediation (evaluation ✅ [docs/evaluation.md](docs/evaluation.md): ground-truth labels, replay on frozen evidence, AI guard measured; controlled remediation: next)
+6. Evaluation and Controlled Remediation (evaluation ✅ [docs/evaluation.md](docs/evaluation.md): ground-truth labels, replay on frozen evidence, AI guard measured; controlled remediation in dry-run mode ✅ [docs/remediation.md](docs/remediation.md): proposals, human approval, pre-checks, append-only audit; execution (C4b): needs approval)

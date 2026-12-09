@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     service_name: str = "incident-manager"
-    service_version: str = "0.9.0"
+    service_version: str = "0.10.0"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # "text" is easy to read on your PC; "json" is used in Kubernetes so Loki can parse it.
     log_format: Literal["text", "json"] = "text"
@@ -73,6 +73,23 @@ class Settings(BaseSettings):
     # Alerts carry a runbook path (e.g. docs/runbooks/incidentlens-service-down.md); the
     # postmortem draft links to it under this address.
     runbook_base_url: str = "https://github.com/Siddhiayare03/IncidentLens/blob/main"
+
+    # ---------- Remediation (C4, app/remediations.py) ----------
+    # Two more tokens, each for one caller (least privilege):
+    # - REMEDIATOR_TOKEN: the remediator proposes fixes, claims approved ones, reports outcomes.
+    # - APPROVAL_TOKEN:   a PERSON approves or rejects (scripts/remediation/remediate.ps1 reads it
+    #                     from its Secret at the moment of approval). Never given to any pod but
+    #                     this one, so no program can approve its own proposal.
+    # Optional: without them the remediation endpoints answer 503 and everything else works.
+    # Hand-made Secrets, never in Git: docs/remediation.md, "Create the tokens".
+    remediator_token: SecretStr | None = Field(default=None, min_length=16)
+    approval_token: SecretStr | None = Field(default=None, min_length=16)
+    # A proposal nobody decides on within this time expires (the situation has moved on).
+    remediation_proposal_ttl_minutes: int = Field(default=60, ge=5, le=1440)
+    # An approval is valid this long: the remediator must start within it, or it expires.
+    remediation_approval_ttl_minutes: int = Field(default=15, ge=1, le=120)
+    # A remediation still "running" after this long lost its executor (pod restarted): failed.
+    remediation_running_timeout_minutes: int = Field(default=30, ge=5, le=240)
 
     # ---------- Statistics exclusions (C1) ----------
     # Incidents left out of GET /incidents/stats, each with a scope and a written reason.

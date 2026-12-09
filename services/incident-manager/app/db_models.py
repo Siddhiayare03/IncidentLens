@@ -1,10 +1,13 @@
 """Database tables, described as Python classes (SQLAlchemy ORM).
 
-Four tables:
-- incidents:        one row per incident (its current state).
-- incident_events:  the timeline: one row per thing that happened to an incident.
-- incident_alerts:  the Alertmanager alerts attached to an incident (Milestone 4.3).
-- rca_reports:      root cause analysis reports from the investigator (Milestone 5.2).
+Six tables:
+- incidents:          one row per incident (its current state).
+- incident_events:    the timeline: one row per thing that happened to an incident.
+- incident_alerts:    the Alertmanager alerts attached to an incident (Milestone 4.3).
+- rca_reports:        root cause analysis reports from the investigator (Milestone 5.2).
+- remediations:       proposed fixes, their approval and their outcome (C4, 6.2).
+- remediation_audit:  every step of every remediation; append-only (a trigger refuses
+                      UPDATE and DELETE).
 
 These classes describe the tables for Python code. The tables themselves are created
 and changed by the Alembic migrations in migrations/versions/. A test checks the two
@@ -26,11 +29,18 @@ SEVERITIES = ("sev1", "sev2", "sev3", "sev4")
 STATUSES = ("open", "acknowledged", "resolved", "closed")
 SOURCES = ("manual", "alertmanager")
 EVENT_KINDS = ("created", "status_changed", "severity_changed", "note",
-               "alert_firing", "alert_resolved", "start_time_changed", "rca_attached")
+               "alert_firing", "alert_resolved", "start_time_changed", "rca_attached",
+               "remediation")
 ALERT_STATUSES = ("firing", "resolved")
 RCA_CONCLUSIONS = ("root_cause", "inconclusive")
 # Statuses in which an incident still needs attention. Alerts attach only to these.
 ACTIVE_STATUSES = ("open", "acknowledged")
+# Remediations (C4). The allowlist itself lives in app/remediations.py.
+REMEDIATION_ACTIONS = ("sync_app", "restart_deployment")
+REMEDIATION_STATUSES = ("proposed", "approved", "running",                       # in progress
+                        "rejected", "expired", "succeeded", "failed", "refused", "dry_run")
+ACTIVE_REMEDIATION_STATUSES = ("proposed", "approved", "running")
+REMEDIATION_SOURCES = ("auto", "manual")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -79,6 +89,10 @@ class Incident(Base):
         back_populates="incident",
         order_by="RcaReport.id",
         cascade="all, delete-orphan",
+    )
+    remediations: Mapped[list["Remediation"]] = relationship(
+        back_populates="incident",
+        order_by="Remediation.id",
     )
 
     __table_args__ = (
@@ -179,4 +193,76 @@ class RcaReport(Base):
         CheckConstraint("confidence IS NULL OR (confidence >= 0 AND confidence <= 1)",
                         name="ck_rca_reports_confidence"),
         Index("ix_rca_reports_incident_id", "incident_id"),
+    )
+
+
+class Remediation(Base):
+    """One proposed fix for an incident: an allowlisted action on an allowlisted target.
+
+    Lifecycle (app/remediations.py):
+
+        proposed --> approved --> running --> succeeded | failed | refused | dry_run
+           |            |
+           +--> rejected, expired      (a person said no; or nobody decided in time)
+
+    Only a person, with the approval token, can approve. Only the remediator, with its own
+    token, can claim an approved remediation and report its outcome. A remediation runs at most
+    once: claiming moves it out of "approved" in one database transaction.
+    """
+
+    __tablename__ = "remediations"
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    incident_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("incidents.id"))
+    action: Mapped[str] = mapped_column(String(40))
+    target: Mapped[str] = mapped_column(String(63))
+    status: Mapped[str] = mapped_column(String(20))
+    source: Mapped[str] = mapped_column(String(10))         # auto (from an RCA) | manual
+    reason: Mapped[str] = mapped_column(Text)               # why this fix
+    rca_id: Mapped[int | None] = mapped_column(ForeignKey("rca_reports.id"))
+    proposed_by: Mapped[str] = mapped_column(String(100))
+    proposed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[str | None] = mapped_column(String(100))   # who approved or rejected
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_comment: Mapped[str | None] = mapped_column(Text)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    outcome_summary: Mapped[str | None] = mapped_column(Text)
+    outcome: Mapped[dict | None] = mapped_column(JSONB)     # pre-checks, steps, verification
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    incident: Mapped[Incident] = relationship(back_populates="remediations")
+
+    __table_args__ = (
+        CheckConstraint(_in("action", REMEDIATION_ACTIONS), name="ck_remediations_action"),
+        CheckConstraint(_in("status", REMEDIATION_STATUSES), name="ck_remediations_status"),
+        CheckConstraint(_in("source", REMEDIATION_SOURCES), name="ck_remediations_source"),
+        # No duplicates: one remediation in progress per incident, action and target.
+        Index("uq_remediations_active", "incident_id", "action", "target", unique=True,
+              postgresql_where=text(_in("status", ACTIVE_REMEDIATION_STATUSES))),
+        Index("ix_remediations_incident_id", "incident_id"),
+        Index("ix_remediations_status", "status"),
+    )
+
+
+class RemediationAudit(Base):
+    """The audit log: one row per step of a remediation, never changed or deleted.
+
+    The database enforces it: a trigger (migration 0004) refuses UPDATE and DELETE on this
+    table, whatever the application does.
+    """
+
+    __tablename__ = "remediation_audit"
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    remediation_id: Mapped[int] = mapped_column(ForeignKey("remediations.id"))
+    incident_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("incidents.id"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    step: Mapped[str] = mapped_column(String(30))     # proposed, approved, claimed, ...
+    actor: Mapped[str] = mapped_column(String(100))
+    message: Mapped[str] = mapped_column(Text)
+    details: Mapped[dict] = mapped_column(JSONB)
+
+    __table_args__ = (
+        Index("ix_remediation_audit_remediation_id", "remediation_id"),
     )

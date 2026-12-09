@@ -52,6 +52,14 @@ Added in Milestone 5.4 (chart 0.7.0):
 
 Chart 0.7.0 renders exactly the same objects as 0.6.0 for every service that doesn't use the new value, apart from the `helm.sh/chart` label (checked with `helm template` before and after). That label is on the pods, so each service restarts once.
 
+Added in C4a (chart 0.8.0), for the [remediator](remediation.md):
+
+| Value | What it does | Example (`values/remediator.yaml`) |
+|---|---|---|
+| `rbac.otherNamespaces` | A map of namespace → rules. For each, a Role **in that namespace** plus a RoleBinding to this release's ServiceAccount. Still never cluster-wide, and still pinned with `resourceNames` where possible | `argocd: [{apiGroups: [argoproj.io], resources: [applications], resourceNames: [orders, payments, inventory], verbs: [get]}]` |
+
+The default is `{}`, so chart 0.8.0 renders the same objects as 0.7.0 for every other service, apart from the `helm.sh/chart` label. Each service therefore restarts once.
+
 ## Files
 
 | File | Purpose |

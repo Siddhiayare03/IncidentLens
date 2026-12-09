@@ -44,6 +44,18 @@ secretEnv:
   RCA_TOKEN:
     secretName: investigator-rca-token
     key: token
+  # Remediation (C4, docs/remediation.md). Two more hand-made Secrets, both optional: until
+  # both exist the remediation endpoints answer 503 and everything else works as before.
+  # REMEDIATOR_TOKEN is shared with the remediator; APPROVAL_TOKEN is in NO other pod: a person
+  # reads it at the moment of approving (scripts/remediation/remediate.ps1).
+  REMEDIATOR_TOKEN:
+    secretName: remediator-token
+    key: token
+    optional: true
+  APPROVAL_TOKEN:
+    secretName: remediation-approval-token
+    key: token
+    optional: true
 
 # Before the app starts: wait for PostgreSQL, then apply any new migrations.
 migrations:

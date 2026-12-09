@@ -1,0 +1,356 @@
+# Controlled remediation (Phase 6.2, C4)
+
+IncidentLens can now **propose** a fix for an incident, let **a person approve or reject it**,
+and then have a separate service, the **remediator**, carry it out. Every step is recorded
+in an audit log that cannot be edited.
+
+> **Status: C4a, dry run only.** An approved remediation is claimed, pre-checked and reported
+> as `dry_run`, together with the exact request it *would* send. Nothing in the cluster
+> changes: the remediator's Kubernetes Role can only **read**, and CI refuses
+> `REMEDIATION_MODE: "execute"` and any write permission. Real execution is C4b. It needs
+> its own review and approval and is described in [C4b: switching on execution](#c4b-switching-on-execution-not-done).
+
+## Contents
+
+- [Why remediation is built like this](#why-remediation-is-built-like-this)
+- [The pieces](#the-pieces)
+- [The flow, step by step](#the-flow-step-by-step)
+- [What it may do: the allowlist](#what-it-may-do-the-allowlist)
+- [Pre-checks](#pre-checks)
+- [Statuses and time limits](#statuses-and-time-limits)
+- [The audit log](#the-audit-log)
+- [Setup (once per cluster)](#setup-once-per-cluster)
+- [Using it: remediate.ps1](#using-it-remediateps1)
+- [API](#api)
+- [Metrics](#metrics)
+- [Security](#security)
+- [C4b: switching on execution (not done)](#c4b-switching-on-execution-not-done)
+- [Troubleshooting](#troubleshooting)
+
+## Why remediation is built like this
+
+An automatic fix is useful only when it is right. A wrong one can make an incident worse:
+for example, restarting pods that cannot pull their image turns one broken pod into many.
+For that reason the design gives automation the **boring** parts and leaves **the decision** to a person:
+
+| Automation does | A person does |
+|---|---|
+| Notices that an RCA names a cause with a known fix | Reads the proposal and the RCA |
+| Proposes exactly one allowlisted action | Approves or rejects it (with their name) |
+| Checks again, just before acting, that the action is still safe | |
+| Performs **one** API request (C4b), then checks the recovery | Decides what to do if it didn't help |
+| Records everything, posts to Discord | |
+
+Rules that the code enforces (not just conventions):
+
+- **Allowlist only.** Two actions (`sync_app`, `restart_deployment`) on three targets
+  (orders, payments, inventory). It is checked in incident-manager, again in the remediator,
+  and the Kubernetes Role can't touch anything else.
+- **No commands.** The remediator builds one fixed Kubernetes/Argo CD API request from the action
+  name. There is no shell, no `kubectl`, and no text from an RCA or an LLM is ever executed.
+- **Human approval.** Approving needs a token that only a person has (it is not in any pod).
+  The remediator can propose and report, never approve.
+- **No retries, no automatic rollback, no chains.** One approval allows one action, once. If it
+  doesn't help, the remediation is `failed` and a person decides what to do next.
+- **The investigator stays read-only.** Remediation is a separate service with its own
+  ServiceAccount.
+
+## The pieces
+
+```
+                 RCA report (investigator)
+                          │
+                          ▼
+ ┌──────────────── remediator (port 8006) ────────────────┐
+ │ every 15 s:                                             │
+ │  1. auto-propose: new RCA with a known fix ─────────────┼──► POST /incidents/{id}/remediations
+ │  2. approved ones: claim → pre-checks → act* → verify ──┼──► POST /remediations/{id}/claim, /result
+ └───────────────┬─────────────────────────────────────────┘
+                 │ read (C4a) / one PATCH (C4b*)
+                 ▼
+   Kubernetes API (Deployments) · Argo CD Applications
+
+ person ── scripts/remediation/remediate.ps1 ──► POST /remediations/{id}/approve | /reject
+                                              ──► POST /incidents/{id}/remediations (manual proposal)
+
+ incident-manager (port 8004): tables `remediations` and `remediation_audit` in PostgreSQL
+ Discord: proposal message (with the approve command) and outcome message
+                                                         * C4a: dry run, nothing is sent
+```
+
+- **incident-manager** stores the proposals and the audit log (migration `0004`), and enforces
+  the lifecycle: who may do what, in which order, and within which time limit.
+- **remediator** (`services/remediator`) has no endpoint that can trigger an action: only
+  `/health`, `/ready`, `/metrics` and `GET /actions` (the allowlist, for reading). It *pulls* work from
+  incident-manager. So a request from inside the cluster can't make it act. Only an approval stored in
+  incident-manager can.
+- **remediate.ps1** is the person's side: list, show, propose, approve, reject.
+
+## The flow, step by step
+
+1. **Proposal.** Two ways, and neither skips approval:
+   - *Automatic* (`source: auto`): the remediator sees an RCA from the last 2 hours whose cause has a
+     known fix (table below), for an active incident on orders, payments or inventory.
+     It proposes **once** per incident + action + target, even if that proposal was later rejected.
+   - *Manual* (`source: manual`): a person runs `remediate.ps1 -Propose ...`.
+2. **Discord** shows the proposal with the exact approve and reject commands.
+3. **Decision.** A person runs `-Approve <id> -Approver <name>` (or `-Reject`). The script shows the
+   proposal first and asks for confirmation.
+4. **Claim.** Within ~15 s the remediator claims it. The claim is atomic: two remediator pods
+   could never both claim the same approval.
+5. **Pre-checks** run again *now*, not when it was proposed (see below). One failure leads to `refused`,
+   with the reason.
+6. **Act.**
+   - C4a: no action is taken. The result is `dry_run`, and `outcome.details.request` holds the exact
+     request that would have been sent.
+   - C4b: one PATCH request, then a recovery check for up to 5 minutes. The result is `succeeded`
+     or `failed`.
+7. **Report** to incident-manager (it adds the audit row and the incident timeline event) and to Discord.
+
+## What it may do: the allowlist
+
+| Action | What it changes | Proposed automatically for these RCA causes | Why it helps |
+|---|---|---|---|
+| `sync_app` | Asks Argo CD to sync the Application to Git `main` (it sets `operation` on the Application) | `bad_image`, `bad_config` | The live image or setting differs from Git; syncing restores the Git version |
+| `restart_deployment` | Sets the `kubectl.kubernetes.io/restartedAt` annotation on the Deployment's pod template: a rolling restart, the same thing `kubectl rollout restart` does | `dependency_unreachable` | Fresh pods open new connections once the dependency is back |
+
+Targets: **orders, payments, inventory**. Not incident-manager, investigator, the remediator,
+postgres or monitoring: a broken remediator must not be able to break the system that watches it.
+
+Each service runs one replica with the default RollingUpdate, so a restart starts the new pod
+before it stops the old one, and there is no downtime.
+
+**Why `sync_app` is often not the answer:** Argo CD's self-heal already undoes manual changes
+within seconds. A sync only matters when an app is **paused** (as in a drill) and OutOfSync.
+If **Git itself** contains the bad change, a sync restores the bad version, so the pre-check
+refuses with "the fix is to revert that commit (a person's decision)". A sync also cannot
+remove a `CHAOS_*` variable that was added by hand: Argo CD only restores fields that Git sets.
+
+## Pre-checks
+
+They run immediately before acting, because the cluster may have changed since the proposal.
+Every check is stored in `outcome.details.checks` as `{name, ok, detail}`.
+
+| Check | Fails when |
+|---|---|
+| `allowlisted` | The action/target pair is not on the allowlist (also checked by incident-manager) |
+| `incident_active` | The incident is no longer `open` or `acknowledged` |
+| `target_cooldown` | Another remediation acted on the same target in the last 10 min |
+| `hourly_limit` | 5 remediations already acted in the last hour (all targets) |
+| `app_exists` (sync) | There is no Argo CD Application with that name |
+| `app_out_of_sync` (sync) | The app is Synced, so a sync would change nothing (see above) |
+| `no_operation_running` (sync) | Argo CD is already running an operation on the app |
+| `deployment_exists` (restart) | There is no Deployment with that name |
+| `no_rollout_in_progress` (restart) | The last rollout hasn't finished: a restart would pile onto it |
+| `not_an_image_problem` (restart) | A pod waits with ImagePullBackOff / ErrImagePull / InvalidImageName: a restart can't fix that |
+
+Only remediations that actually acted (`running`, `succeeded`, `failed`) count towards the
+cooldown and the hourly limit. Refused ones and dry runs don't.
+
+## Statuses and time limits
+
+```
+proposed ──approve──► approved ──claim──► running ──► succeeded | failed | refused | dry_run
+    │                    │                   │
+    ├──reject──► rejected│                   └── no result after 30 min ──► failed
+    └── 60 min ──► expired ◄── 15 min ───────┘ (approved, never claimed)
+```
+
+| Limit | Default | Setting (incident-manager) |
+|---|---|---|
+| A proposal waits for a decision | 60 min | `REMEDIATION_PROPOSAL_TTL_MINUTES` |
+| An approval waits to be claimed | 15 min | `REMEDIATION_APPROVAL_TTL_MINUTES` |
+| A running remediation reports back | 30 min | `REMEDIATION_RUNNING_TIMEOUT_MINUTES` |
+
+An old approval is never carried out: if nobody claims it in 15 min (for example, the remediator was down),
+it expires, and the situation must be judged again. Only **one** active remediation
+(`proposed`, `approved` or `running`) may exist per incident + action + target; this is a
+unique index in the database.
+
+If an incident is resolved while a proposal is waiting, approving it is refused (409).
+
+## The audit log
+
+Table `remediation_audit`: one row per step (`proposed`, `approved`, `rejected`, `claimed`,
+`expired`, `succeeded`, `failed`, `refused`, `dry_run`), with the time, the actor (a person's name,
+`remediator` or `incident-manager`), a message and details.
+
+It is **append-only**. A PostgreSQL trigger rejects every `UPDATE` and `DELETE`, even from the
+application itself, so a bug or a mistake can't rewrite history. Each step also adds a
+`remediation` event to the incident's timeline, so it shows up in the postmortem draft.
+
+## Setup (once per cluster)
+
+Two **different** bearer tokens, each in its own Secret. Create them yourself; the commands never
+print the values.
+
+| Secret | Read by | Allows |
+|---|---|---|
+| `remediator-token` | incident-manager and the remediator | Proposing (as `auto`), claiming, reporting results |
+| `remediation-approval-token` | incident-manager **only**, and `remediate.ps1` on your PC | Approving, rejecting, proposing (as `manual`) |
+
+```powershell
+function New-RemediationToken([string]$Name) {
+    $bytes = [byte[]]::new(24)
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $token = [Convert]::ToBase64String($bytes).Replace('+', 'x').Replace('/', 'y')
+    kubectl --context kind-incidentlens -n incidentlens create secret generic $Name --from-literal=token=$token
+    Remove-Variable token
+}
+New-RemediationToken remediator-token
+New-RemediationToken remediation-approval-token
+```
+
+Expected output:
+
+```
+secret/remediator-token created
+secret/remediation-approval-token created
+```
+
+To check them by size only (the values are never printed):
+
+```powershell
+kubectl --context kind-incidentlens -n incidentlens describe secret remediator-token remediation-approval-token
+```
+
+Each should show `token: 32 bytes`.
+
+Then restart incident-manager so it reads them. Secrets are read only when a pod starts:
+
+```powershell
+kubectl --context kind-incidentlens -n incidentlens rollout restart deployment incident-manager
+```
+
+- Both Secrets are **optional**. Without them, everything else keeps working, and the remediation
+  endpoints answer `503 Remediation is not configured`. The remediator pod starts, logs an error and does nothing.
+- If both Secrets hold the **same** value, incident-manager refuses all remediation requests (503),
+  because then the remediator could approve its own proposals.
+- **Rotate:** delete a Secret, create it again, and restart incident-manager (and the remediator,
+  for `remediator-token`).
+- Discord reuses the investigator's Secret `investigator-discord`. Without it, there are no messages.
+
+The preflight (`scripts/demo/preflight.ps1`) checks that the remediator is healthy and in
+dry-run, and warns if either Secret is missing.
+
+## Using it: remediate.ps1
+
+```powershell
+./scripts/remediation/remediate.ps1 -List                 # waiting: proposed, approved, running
+./scripts/remediation/remediate.ps1 -List -All            # the last 50, any status
+./scripts/remediation/remediate.ps1 -Show 3               # one, with its audit trail and outcome
+./scripts/remediation/remediate.ps1 -Approve 3 -Approver "Siddhi" -Comment "RCA matches the dashboard"
+./scripts/remediation/remediate.ps1 -Reject 3 -Approver "Siddhi" -Comment "Revert the commit instead"
+./scripts/remediation/remediate.ps1 -Propose -IncidentId <incident uuid> -Action restart_deployment `
+    -Target inventory -Reason "Pods kept stale connections after postgres came back" -Actor "Siddhi"
+```
+
+- It opens a temporary port-forward to incident-manager (local port 18004) and closes it at the end.
+- `-Approve` shows the remediation first and asks `Are you sure...?`. Answer `Y` to approve.
+  `-WhatIf` shows what would happen without approving.
+- The approval token is read from the Secret only for `-Approve`, `-Reject` and `-Propose`. It is held
+  as a SecureString and never printed.
+
+Example `-Show` output after a C4a approval:
+
+```
+#3  dry_run    restart_deployment inventory  (incident 6f1c..., auto, proposed by remediator at ...)
+     reason: RCA: dependency_unreachable (80 %): fresh pods open new connections once the dependency is back
+     decided by Siddhi at ... - RCA matches the dashboard
+     outcome: dry run: all 7 pre-checks passed; would restart the Deployment inventory (rolling, no downtime) (PATCH /apis/apps/v1/namespaces/incidentlens/deployments/inventory). Nothing was changed.
+
+Audit trail:
+  ...  proposed   remediator: ...
+  ...  approved   Siddhi: ...
+  ...  claimed    remediator: ...
+  ...  dry_run    remediator: ...
+```
+
+## API
+
+All of these are on incident-manager (`http://incident-manager:8004`, docs at `/docs`).
+The GET endpoints need no token, like the rest of the incident API.
+
+| Endpoint | Token | What it does |
+|---|---|---|
+| `POST /incidents/{id}/remediations` | remediator or approval | Propose (`action`, `target`, `reason`, `rca_id`, `actor`) |
+| `GET /incidents/{id}/remediations` | – | That incident's remediations |
+| `GET /remediations?status=&target=&limit=` | – | List (`status` may be repeated) |
+| `GET /remediations/{id}` | – | One, with its audit trail |
+| `POST /remediations/{id}/approve` | approval | `{"approver": "...", "comment": "..."}` |
+| `POST /remediations/{id}/reject` | approval | Same body |
+| `POST /remediations/{id}/claim` | remediator | `approved` → `running` (atomic) |
+| `POST /remediations/{id}/result` | remediator | `{"outcome": "succeeded"/"failed"/"refused"/"dry_run", "summary", "details"}` |
+
+Errors: `401` missing or wrong token (also: the remediator's token on approve, or the approval
+token on claim) · `404` unknown id · `409` wrong state (already decided, expired, incident resolved, duplicate) ·
+`422` not on the allowlist or invalid input · `503` tokens not configured or identical.
+
+The remediator also serves `GET /actions` (port 8006), which lists the allowlist and the cause → action mapping.
+
+## Metrics
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `incident_remediations_total` (incident-manager) | `status` | Remediations entering each status |
+| `remediator_proposals_total` | `result` | Automatic proposals: proposed, duplicate, failed |
+| `remediator_runs_total` | `action`, `outcome` | Approved remediations handled (incl. `dry_run`, `refused`, `lost`) |
+| `remediator_recovery_seconds` | `action` | Time from the action to a healthy workload (C4b) |
+| `remediator_rounds_total` | `result` | Loop rounds: ok or error |
+| `remediator_last_round_timestamp_seconds` | – | When the loop last finished a round |
+| `remediator_discord_notifications_total` | `result` | Discord messages: sent, failed, disabled (no webhook) |
+
+## Security
+
+- **Least privilege, pinned by name.** In C4a, the remediator's Role allows `get` on the Deployments
+  orders, payments and inventory (`resourceNames`), `list` on pods, and `get` on the three
+  Argo CD Applications in the `argocd` namespace. That namespace has its own Role, created through the
+  chart's `rbac.otherNamespaces` ([helm.md](helm.md)). The Role gives no access to Secrets, exec,
+  create or delete, and no wildcards. CI checks this on every change.
+- **Pods can't be pinned.** Their names are random, so a rule like "delete only orders pods" is
+  impossible. That is why `restart_deployment` patches the Deployment instead of deleting pods.
+- **Two tokens, two roles.** The approval token lives in no pod except incident-manager, which only
+  compares it (in constant time). A compromised remediator can propose, but never approve.
+- **No secrets in output.** Tokens are never logged or printed, and the Discord webhook URL is
+  never logged.
+- **Discord failures never block remediation.** They are counted in
+  `remediator_discord_notifications_total{result="failed"}`.
+
+Check the permissions yourself, once the remediator is deployed:
+
+```powershell
+$sa = 'system:serviceaccount:incidentlens:remediator'
+kubectl --context kind-incidentlens auth can-i get deployment/inventory -n incidentlens --as $sa    # yes
+kubectl --context kind-incidentlens auth can-i get deployment/incident-manager -n incidentlens --as $sa  # no
+kubectl --context kind-incidentlens auth can-i patch deployment/inventory -n incidentlens --as $sa  # no (C4a)
+kubectl --context kind-incidentlens auth can-i get secrets -n incidentlens --as $sa                 # no
+kubectl --context kind-incidentlens auth can-i get applications.argoproj.io/orders -n argocd --as $sa  # yes
+```
+
+## C4b: switching on execution (not done)
+
+C4b is planned, but nothing in this section has been done. It needs its own review and approval. It would:
+
+1. Set `REMEDIATION_MODE: "execute"` and add `patch` to the Deployment and Application rules
+   (still pinned by `resourceNames`), and replace the CI dry-run guard with a guard that allows only those.
+2. Run **one bad-image drill**: pause the app, set a non-existent image, let the RCA propose
+   `sync_app`, approve it, and verify that Argo CD restores the Git image.
+3. Run **one inventory rollout restart** through an approved manual proposal, then measure the
+   recovery time.
+
+Both would be run step by step, with a person approving each step.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `503 Remediation is not configured` | A Secret is missing, incident-manager started before it existed, or both Secrets hold the same value | [Setup](#setup-once-per-cluster) (recreate one if they are equal), then restart incident-manager |
+| `401` from `remediate.ps1` | The Secret was rotated, but incident-manager wasn't restarted | `kubectl ... rollout restart deployment incident-manager` |
+| `404 Not Found` from `remediate.ps1` | The deployed incident-manager is older than 0.10.0 | Wait for the deploy (`scripts/gitops/wait-for-deploy.ps1`) |
+| `409 ... not proposed` on approve | Already decided, or expired after 60 min | `-Show <id>`; propose again if it is still needed |
+| Approved, but nothing happens | The remediator isn't running, or has no token | `kubectl ... logs deploy/remediator`; the approval expires after 15 min |
+| `refused`: `app_out_of_sync` | The app is Synced: Git holds the bad change | Revert the commit in Git (a person's decision) |
+| `refused`: `not_an_image_problem` | Restart proposed for a bad image | Fix the image (Git, or `sync_app` if the app is paused) |
+| `refused`: `target_cooldown` | Another action on this target < 10 min ago | Wait, and find out why the first one didn't help |
+| No automatic proposal | The RCA's cause has no known fix, the RCA is > 2 h old, the incident ended, or `AUTO_PROPOSE` is off | Propose manually, if it makes sense |
+| No Discord message | Secret `investigator-discord` missing, or Discord failed | `remediator_discord_notifications_total`; the remediation itself is unaffected |

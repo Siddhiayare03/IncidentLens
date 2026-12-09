@@ -20,6 +20,8 @@ from app.logging_config import setup_logging
 from app.middleware import RequestMiddleware
 from app.metrics import INCIDENTS_ACTIVE
 from app.models import HealthResponse, ReadyResponse
+from app.remediation_routes import incident_router as remediation_incident_router
+from app.remediation_routes import router as remediation_router
 from app.routes import router
 from app.webhook import router as webhook_router
 from app.tracing import configure_tracing, instrument_app
@@ -38,6 +40,8 @@ app = FastAPI(
 app.add_middleware(RequestMiddleware)
 app.include_router(router)
 app.include_router(webhook_router)
+app.include_router(remediation_incident_router)
+app.include_router(remediation_router)
 instrument_app(app)
 
 
