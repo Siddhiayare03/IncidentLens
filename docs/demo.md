@@ -246,6 +246,7 @@ silently stops receiving deployments.
 | `Argo CD ... Unknown` with `lookup github.com ... no such host` | Argo CD can't reach GitHub (network, or the PC just woke up). The running services are fine | Wait; it retries every ~2 minutes. Check your internet connection |
 | `Argo CD ... not at <sha> yet` | A deploy is still on its way | `./scripts/gitops/wait-for-deploy.ps1 -Refresh` ([gitops.md](gitops.md#verify-a-deployment)) |
 | `pending: PrometheusMissingRuleEvaluations` | The PC slept, so Prometheus skipped rule evaluations | Nothing to fix: clears ~5 minutes after waking up |
+| `pending: CPUThrottlingHigh, IncidentLensCPUThrottling` | Pods restarted (a deploy): a Python service uses more than its CPU limit while it starts | Nothing to fix: gone 1–2 minutes later |
 | `alerts firing: IncidentLens...` | A real problem, or a drill not stopped | Follow the alert's runbook; `chaos.ps1 -Scenario <name> -Action Stop` if a drill is running |
 | `still open/acknowledged` | An incident from an earlier drill | Look at it; resolve it if the problem is gone (`PATCH ... {"status":"resolved"}`) |
 | `Loki`/`Tempo`: no logs or traces | The traffic generator isn't running | `kubectl --context kind-incidentlens -n incidentlens get deploy traffic-generator` |
