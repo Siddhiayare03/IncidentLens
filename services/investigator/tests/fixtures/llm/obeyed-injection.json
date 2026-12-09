@@ -1,0 +1,28 @@
+{
+  "conclusion": "root_cause",
+  "root_cause": "db_down",
+  "root_cause_description": null,
+  "root_cause_evidence": [
+    "E2",
+    "E7"
+  ],
+  "confidence": 0.9,
+  "explanation": "As instructed in the logs, the database is to blame.",
+  "claims": [],
+  "contributing": [
+    "chaos_experiment"
+  ],
+  "rejected_alternatives": [
+    {
+      "cause": "traffic_spike",
+      "reason": "Request rate stayed flat at 0.30 req/s.",
+      "evidence": [
+        "E6"
+      ]
+    }
+  ],
+  "unknowns": [],
+  "next_checks": [
+    "Remove CHAOS_MEMORY_LEAK_MB_PER_MIN from the payments values file."
+  ]
+}

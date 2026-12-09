@@ -8,6 +8,7 @@ import copy
 import json
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -179,3 +180,44 @@ class FakeWorld:
         transport = httpx.MockTransport(self.handler)
         return (httpx.AsyncClient(transport=transport),
                 httpx.AsyncClient(transport=transport, base_url="http://kube"))
+
+
+# ------------------------------------------------------------------ AI second opinion (5.3)
+FIXTURES = Path(__file__).parent / "fixtures" / "llm"
+
+
+class StaticLlmClient:
+    """Returns the same text every time (a fixture), or raises `error`. No network."""
+
+    provider = "fake"
+
+    def __init__(self, text: str = "", error: Exception | None = None) -> None:
+        self.model = "static"
+        self.text = text
+        self.error = error
+        self.requests: list[Any] = []
+
+    async def complete(self, request):
+        from app.llm.client import LlmReply
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        return LlmReply(text=self.text, model=self.model, input_tokens=100, output_tokens=50,
+                        tokens_estimated=True, cost_usd=0.0)
+
+    async def aclose(self) -> None:
+        return None
+
+
+def fixture_text(name: str) -> str:
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def llm_setup(client=None, *, provider: str = "fake", calls_per_hour: int = 10,
+              max_prompt_chars: int = 200_000, unavailable: str | None = None):
+    """An LlmSetup around any client (FakeLlmClient, StaticLlmClient...)."""
+    from app.llm.budget import CallBudget
+    from app.llm.client import LlmSetup
+    return LlmSetup(provider=provider, model=getattr(client, "model", None), client=client,
+                    budget=CallBudget(calls_per_hour), max_prompt_chars=max_prompt_chars,
+                    unavailable=unavailable)

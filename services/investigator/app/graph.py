@@ -1,9 +1,15 @@
 """The investigation workflow, as a LangGraph state graph (method "rules-v1").
 
-    START -> triage -> collect -+-> hypothesize -+-> verify -> decide -> report -> END
-                                |                |               ^
-                                +-- nothing -----+-- no rule ----+
-                                    abnormal         fired
+    START -> triage -> collect -+-> hypothesize -+-> verify -> decide -+-> ask_ai -+-> check_ai -> report -> END
+                                |                |               ^     |           |                 ^
+                                +-- nothing -----+-- no rule ----+     |           +-- no answer ----+
+                                    abnormal         fired             +-- AI off (LLM_PROVIDER=none) +
+
+The rules decide (triage ... decide). Then, if an AI provider is set (LLM_PROVIDER, 5.3), the
+AI gives a second opinion on the same evidence (ask_ai) and plain code checks it (check_ai).
+The rules' conclusion stays the official one; the report shows the AI's next to it, and
+whether they agree. Any AI problem (no key, over budget, error, bad answer) only means the
+report says so: the investigation itself never fails because of the AI.
 
 Each node is a small function that reads the shared state and returns the keys it adds.
 LangGraph runs them in order and follows the conditional edges (the shortcuts above).
@@ -30,6 +36,12 @@ from app import rules
 from app.collect import collect_for_incident
 from app.collectors.incident import fetch_incident
 from app.evidence import EvidenceBundle
+from app.llm.client import LlmError, LlmReply, LlmSetup
+from app.llm.guard import AnswerFormatError, check_answer, parse_answer
+from app.llm.prompt import PromptContext, build_request
+from app.llm.schema import Agreement, LlmAnswer, LlmRun
+from app.metrics import (LLM_AGREEMENT, LLM_CALLS, LLM_COST, LLM_DURATION, LLM_REMOVED_CLAIMS,
+                         LLM_TOKENS)
 from app.report import Hypothesis, RcaReport, RuledOut
 from app.rules import ACCEPT, EvidenceView
 
@@ -54,13 +66,20 @@ class InvestigationState(TypedDict, total=False):
     contributing: list[Hypothesis]
     alternatives: list[Hypothesis]
     reason: str                    # why the decision came out as it did
+    llm_reply: LlmReply            # the AI's raw answer, from ask_ai
+    llm_latency: float
+    llm: LlmRun                    # the AI step's outcome, from ask_ai or check_ai
     report: RcaReport
     steps: Annotated[list[str], operator.add]   # the path taken, for the logs and tests
 
 
 def _deps(config: RunnableConfig) -> dict[str, Any]:
-    """settings, http, kube: passed per run, so the graph itself is built only once."""
+    """settings, http, kube, llm: passed per run, so the graph itself is built only once."""
     return config["configurable"]
+
+
+def _llm(config: RunnableConfig) -> LlmSetup | None:
+    return config["configurable"].get("llm")
 
 
 # ------------------------------------------------------------------ nodes
@@ -185,16 +204,140 @@ def report(state: InvestigationState) -> dict:
     if missing:
         summary += f" Missing sources: {', '.join(missing)}."
 
+    llm = state.get("llm") or LlmRun(status="skipped", provider="none", reason="LLM_PROVIDER is none")
+    agreement = None
+    if llm.status == "used" and llm.analysis is not None:
+        agreement = compare(root.cause if root else None, llm.analysis)
+    summary += _llm_sentence(llm, agreement)
+    _record_llm_metrics(llm, agreement)
+
     rca = RcaReport(
-        incident_id=state["incident_id"], service=bundle.service, method=METHOD,
+        incident_id=state["incident_id"], service=bundle.service,
+        method=f"{METHOD}+llm-{llm.provider}" if llm.status == "used" else METHOD,
         conclusion="root_cause" if root else "inconclusive", summary=summary,
         root_cause=root, contributing=state.get("contributing", []),
         alternatives=state.get("alternatives", []), ruled_out=state.get("ruled_out", []),
         missing_sources=missing, window=bundle.window, generated_at=state["now"],
         duration_seconds=round(time.perf_counter() - state["started"], 3),
-        evidence=bundle.evidence, errors=bundle.errors,
+        evidence=bundle.evidence, errors=bundle.errors, llm=llm, agreement=agreement,
     )
     return {"report": rca, "steps": ["report"]}
+
+
+# ------------------------------------------------------------------ AI second opinion (5.3)
+async def ask_ai(state: InvestigationState, config: RunnableConfig) -> dict:
+    """Ask the AI for its own analysis of the same evidence. Never raises."""
+    llm = _llm(config)
+    bundle = state["bundle"]
+
+    def skipped(why: str) -> dict:
+        return {"llm": LlmRun(status="skipped", provider=llm.provider, model=llm.model, reason=why),
+                "steps": ["ask_ai"]}
+
+    if llm.client is None:
+        return skipped(llm.unavailable or "no AI client")
+    view = EvidenceView(bundle)
+    if not any(e.signal == "abnormal" for e in bundle.evidence) and not view.opening_alert:
+        return skipped("nothing abnormal to explain (no AI call made)")
+    request = build_request(PromptContext(bundle=bundle, hypotheses=state.get("hypotheses", []),
+                                          ruled_out=state.get("ruled_out", [])))
+    if request.chars > llm.max_prompt_chars:
+        return skipped(f"the request would be {request.chars} characters, over "
+                       f"LLM_MAX_PROMPT_CHARS ({llm.max_prompt_chars})")
+    if not llm.budget.try_acquire():
+        return skipped(f"LLM_MAX_CALLS_PER_HOUR ({llm.budget.max_per_hour}) reached")
+
+    started = time.perf_counter()
+    try:
+        reply = await llm.client.complete(request)
+    except LlmError as exc:
+        return {"llm": LlmRun(status="failed", provider=llm.provider, model=llm.model,
+                              reason=exc.reason, input_tokens=exc.input_tokens,
+                              output_tokens=exc.output_tokens, cost_usd=exc.cost_usd,
+                              latency_seconds=round(time.perf_counter() - started, 3)),
+                "steps": ["ask_ai"]}
+    except Exception as exc:   # a bug or an SDK surprise must not fail the investigation
+        logger.exception("The AI step failed unexpectedly for incident %s", state["incident_id"])
+        return {"llm": LlmRun(status="failed", provider=llm.provider, model=llm.model,
+                              reason=f"unexpected error: {type(exc).__name__}",
+                              latency_seconds=round(time.perf_counter() - started, 3)),
+                "steps": ["ask_ai"]}
+    return {"llm_reply": reply, "llm_latency": round(time.perf_counter() - started, 3),
+            "steps": ["ask_ai"]}
+
+
+def check_ai(state: InvestigationState, config: RunnableConfig) -> dict:
+    """Check the AI answer against the evidence (app/llm/guard.py)."""
+    llm = _llm(config)
+    reply = state["llm_reply"]
+    common = {"provider": llm.provider, "model": reply.model, "input_tokens": reply.input_tokens,
+              "output_tokens": reply.output_tokens, "tokens_estimated": reply.tokens_estimated,
+              "cost_usd": reply.cost_usd, "latency_seconds": state["llm_latency"],
+              "request_id": reply.request_id}
+    try:
+        answer = parse_answer(reply.text)
+    except AnswerFormatError as exc:
+        return {"llm": LlmRun(status="rejected", reason=str(exc), failed_checks=[f"format: {exc}"],
+                              rejected_answer={"raw": reply.text[:4000]}, **common),
+                "steps": ["check_ai"]}
+    result = check_answer(answer, state["bundle"])
+    if not result.accepted:
+        return {"llm": LlmRun(status="rejected", reason=result.reason,
+                              failed_checks=result.failed_checks, removed_claims=result.removed,
+                              rejected_answer=answer.model_dump(mode="json"), **common),
+                "steps": ["check_ai"]}
+    return {"llm": LlmRun(status="used", analysis=result.answer, removed_claims=result.removed,
+                          confidence_capped_from=result.confidence_capped_from, **common),
+            "steps": ["check_ai"]}
+
+
+def compare(rules_cause: str | None, answer: LlmAnswer) -> Agreement:
+    """Do the rules and the AI name the same root cause?"""
+    ai_cause = answer.root_cause if answer.conclusion == "root_cause" else None
+    if rules_cause and ai_cause:
+        return "agree" if rules_cause == ai_cause else "disagree"
+    if ai_cause:
+        return "llm_only"
+    if rules_cause:
+        return "rules_only"
+    return "agree"   # both inconclusive
+
+
+def _llm_sentence(llm: LlmRun, agreement: Agreement | None) -> str:
+    """One sentence for the summary. Nothing when the AI is simply switched off."""
+    label = f"AI second opinion ({llm.provider}, advisory)"
+    if llm.status == "used" and llm.analysis is not None:
+        ai = llm.analysis
+        named = f"{ai.root_cause} ({ai.confidence:.0%})" if ai.root_cause else "inconclusive"
+        text = {"agree": "agrees", "disagree": f"disagrees: suggests {named}",
+                "llm_only": f"suggests {named}, where the rules found no cause",
+                "rules_only": "is inconclusive"}[agreement or "agree"]
+        sentence = f" {label}: {text}."
+    elif llm.status in ("failed", "rejected"):
+        sentence = f" {label} {llm.status}: {llm.reason}."
+    elif llm.status == "skipped" and llm.provider != "none":
+        sentence = f" {label} skipped: {llm.reason}."
+    else:
+        sentence = ""
+    return sentence[:600]
+
+
+def _record_llm_metrics(llm: LlmRun, agreement: Agreement | None) -> None:
+    if llm.provider == "none":
+        return
+    LLM_CALLS.labels(llm.provider, llm.status).inc()
+    if llm.input_tokens:
+        LLM_TOKENS.labels(llm.provider, "input").inc(llm.input_tokens)
+    if llm.output_tokens:
+        LLM_TOKENS.labels(llm.provider, "output").inc(llm.output_tokens)
+    if llm.cost_usd:
+        LLM_COST.labels(llm.provider).inc(llm.cost_usd)
+    if llm.latency_seconds is not None:
+        LLM_DURATION.labels(llm.provider).observe(llm.latency_seconds)
+    if agreement:
+        LLM_AGREEMENT.labels(agreement).inc()
+    if llm.removed_claims:
+        LLM_REMOVED_CLAIMS.labels(llm.provider).inc(len(llm.removed_claims))
 
 
 # ------------------------------------------------------------------ edges
@@ -214,6 +357,16 @@ def after_hypothesize(state: InvestigationState) -> str:
     return "verify" if state["triggered"] else "decide"
 
 
+def after_decide(state: InvestigationState, config: RunnableConfig) -> str:
+    """With LLM_PROVIDER=none the AI steps are not even entered: the 5.2 path, unchanged."""
+    llm = _llm(config)
+    return "ask_ai" if llm is not None and llm.provider != "none" else "report"
+
+
+def after_ask_ai(state: InvestigationState) -> str:
+    return "check_ai" if state.get("llm_reply") is not None else "report"
+
+
 def build_graph():
     graph = StateGraph(InvestigationState)
     graph.add_node("triage", triage)
@@ -221,13 +374,17 @@ def build_graph():
     graph.add_node("hypothesize", hypothesize)
     graph.add_node("verify", verify)
     graph.add_node("decide", decide)
+    graph.add_node("ask_ai", ask_ai)
+    graph.add_node("check_ai", check_ai)
     graph.add_node("report", report)
     graph.add_edge(START, "triage")
     graph.add_edge("triage", "collect")
     graph.add_conditional_edges("collect", after_collect, ["hypothesize", "decide"])
     graph.add_conditional_edges("hypothesize", after_hypothesize, ["verify", "decide"])
     graph.add_edge("verify", "decide")
-    graph.add_edge("decide", "report")
+    graph.add_conditional_edges("decide", after_decide, ["ask_ai", "report"])
+    graph.add_conditional_edges("ask_ai", after_ask_ai, ["check_ai", "report"])
+    graph.add_edge("check_ai", "report")
     graph.add_edge("report", END)
     return graph.compile()
 
@@ -235,19 +392,28 @@ def build_graph():
 GRAPH = build_graph()
 
 
-async def investigate(incident_id: UUID, *, settings, http, kube,
+async def run_graph(incident_id: UUID, *, settings, http, kube, llm: LlmSetup | None = None,
+                    now: datetime | None = None) -> InvestigationState:
+    """The whole workflow; returns its final state (the report, and everything before it)."""
+    return await GRAPH.ainvoke(
+        {"incident_id": incident_id, "now": now or datetime.now(timezone.utc),
+         "started": time.perf_counter(), "steps": []},
+        config={"configurable": {"settings": settings, "http": http, "kube": kube, "llm": llm}},
+    )
+
+
+async def investigate(incident_id: UUID, *, settings, http, kube, llm: LlmSetup | None = None,
                       now: datetime | None = None) -> tuple[RcaReport, list[str]]:
     """Run the whole workflow for one incident: (report, steps taken).
 
+    `llm` is the AI set-up (app/llm/client.py, build_llm); None means no AI step.
     Raises IncidentNotFound / httpx errors from triage, like collect_evidence.
     """
-    state = await GRAPH.ainvoke(
-        {"incident_id": incident_id, "now": now or datetime.now(timezone.utc),
-         "started": time.perf_counter(), "steps": []},
-        config={"configurable": {"settings": settings, "http": http, "kube": kube}},
-    )
+    state = await run_graph(incident_id, settings=settings, http=http, kube=kube, llm=llm, now=now)
     rca: RcaReport = state["report"]
-    logger.info("Investigation of incident %s: %s (%s) via %s", incident_id, rca.conclusion,
-                rca.root_cause.cause if rca.root_cause else "-", " -> ".join(state["steps"]),
+    logger.info("Investigation of incident %s: %s (%s) via %s; AI %s%s", incident_id,
+                rca.conclusion, rca.root_cause.cause if rca.root_cause else "-",
+                " -> ".join(state["steps"]), rca.llm.status if rca.llm else "-",
+                f" ({rca.agreement})" if rca.agreement else "",
                 extra={"incident_id": str(incident_id), "service": rca.service})
     return rca, state["steps"]

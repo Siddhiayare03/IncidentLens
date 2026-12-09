@@ -1,7 +1,8 @@
 """Entry point for the Investigator (Phase 5).
 
 Collects evidence about an incident from incident-manager, Prometheus, Loki, Tempo and the
-Kubernetes API. Read-only: it never changes anything. Guide: docs/investigator.md.
+Kubernetes API, and writes an RCA report (rules first; optionally an AI second opinion,
+LLM_PROVIDER). Read-only towards the cluster. Guide: docs/investigator.md.
 
 Run locally (from services/investigator), with port-forwards and `kubectl proxy` running:
     uvicorn app.main:app --port 8005 --reload
@@ -16,6 +17,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.collectors.kubernetes import kube_client_options
 from app.config import get_settings
+from app.llm.client import build_llm
 from app.logging_config import setup_logging
 from app.middleware import RequestMiddleware
 from app.models import HealthResponse, ReadyResponse
@@ -30,14 +32,19 @@ configure_tracing(settings)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Open the HTTP clients once (connections are reused), close them on shutdown."""
+    """Open the HTTP clients and the AI set-up once, close them on shutdown."""
     timeout = httpx.Timeout(settings.http_timeout_seconds)
+    llm = build_llm(settings)
     async with (
         httpx.AsyncClient(timeout=timeout) as http,
         httpx.AsyncClient(timeout=timeout, **kube_client_options(settings.kubernetes_api_url)) as kube,
     ):
         app.state.clients = Clients(http=http, kube=kube)
-        yield
+        app.state.llm = llm
+        try:
+            yield
+        finally:
+            await llm.aclose()
 
 
 app = FastAPI(

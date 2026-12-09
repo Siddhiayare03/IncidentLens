@@ -12,6 +12,14 @@ Investigator metrics:
 - investigator_investigations_total{conclusion}: finished investigations (root_cause | inconclusive).
 - investigator_investigation_duration_seconds: one whole investigation, evidence to report.
 - investigator_report_store_failures_total: reports incident-manager did not accept.
+
+AI second opinion (5.3):
+- investigator_llm_calls_total{provider, status}: used | skipped | failed | rejected.
+- investigator_llm_tokens_total{provider, direction}: input / output (estimated for the fake).
+- investigator_llm_cost_usd_total{provider}: estimated spend (always 0 for the fake).
+- investigator_llm_duration_seconds{provider}: one AI call.
+- investigator_llm_agreement_total{agreement}: agree | disagree | llm_only | rules_only.
+- investigator_llm_removed_claims_total{provider}: claims the guard took out.
 """
 
 from prometheus_client import Counter, Histogram
@@ -62,4 +70,41 @@ INVESTIGATION_DURATION = Histogram(
 REPORT_STORE_FAILURES = Counter(
     "investigator_report_store_failures",
     "RCA reports that could not be stored in incident-manager.",
+)
+
+LLM_CALLS = Counter(
+    "investigator_llm_calls",
+    "AI second-opinion steps, by outcome.",
+    ["provider", "status"],
+)
+
+LLM_TOKENS = Counter(
+    "investigator_llm_tokens",
+    "Tokens sent to / received from the AI model (estimated for the fake).",
+    ["provider", "direction"],
+)
+
+LLM_COST = Counter(
+    "investigator_llm_cost_usd",
+    "Estimated AI spend in US dollars.",
+    ["provider"],
+)
+
+LLM_DURATION = Histogram(
+    "investigator_llm_duration_seconds",
+    "Time taken by one AI call, in seconds.",
+    ["provider"],
+    buckets=(0.01, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120),
+)
+
+LLM_AGREEMENT = Counter(
+    "investigator_llm_agreement",
+    "How the AI root cause compared with the rules' one.",
+    ["agreement"],
+)
+
+LLM_REMOVED_CLAIMS = Counter(
+    "investigator_llm_removed_claims",
+    "AI claims removed by the guard (no evidence, invented evidence or numbers).",
+    ["provider"],
 )

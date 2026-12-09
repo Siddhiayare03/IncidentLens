@@ -1,0 +1,63 @@
+{
+  "conclusion": "root_cause",
+  "root_cause": "oom",
+  "root_cause_description": null,
+  "root_cause_evidence": [
+    "E3",
+    "E9"
+  ],
+  "confidence": 0.9,
+  "explanation": "payments ran out of memory: usage climbed from 41.0 % to 99.0 % of its limit and the container was OOMKilled (exit code 137). The memory-leak chaos switch rolled out just before.",
+  "claims": [
+    {
+      "statement": "The payments container was OOMKilled with exit code 137.",
+      "evidence": [
+        "E3"
+      ]
+    },
+    {
+      "statement": "Memory rose from a 41.0 % baseline to 99.0 % of the limit.",
+      "evidence": [
+        "E9"
+      ]
+    },
+    {
+      "statement": "A new version added CHAOS_MEMORY_LEAK_MB_PER_MIN shortly before.",
+      "evidence": [
+        "E5"
+      ]
+    },
+    {
+      "statement": "The node also ran out of disk space.",
+      "evidence": [
+        "E99"
+      ]
+    },
+    {
+      "statement": "Memory reached 140 % of the limit.",
+      "evidence": [
+        "E9"
+      ]
+    },
+    {
+      "statement": "It happened on a Tuesday.",
+      "evidence": []
+    }
+  ],
+  "contributing": [
+    "chaos_experiment"
+  ],
+  "rejected_alternatives": [
+    {
+      "cause": "traffic_spike",
+      "reason": "Request rate stayed flat at 0.30 req/s.",
+      "evidence": [
+        "E6"
+      ]
+    }
+  ],
+  "unknowns": [],
+  "next_checks": [
+    "Remove CHAOS_MEMORY_LEAK_MB_PER_MIN from the payments values file."
+  ]
+}

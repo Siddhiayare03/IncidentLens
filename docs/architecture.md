@@ -153,8 +153,9 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 
 ```
  POST /investigations ──► investigator :8005  (LangGraph workflow, app/graph.py)
-                            triage ─► collect ─► hypothesize ─► verify ─► decide ─► report
-                              │          │
+                            triage ─► collect ─► hypothesize ─► verify ─► decide ─┬──────────────► report
+                              │          │                                          └► ask_ai ─► check_ai ┘
+                              │          │                                  (5.3, LLM_PROVIDER: none | fake | anthropic)
  incident-manager ◄──GET──────┘          ├──GET──► Kubernetes API (Role: get/list, 1 namespace)
    GET /incidents/{id}                   ├──GET──► Prometheus (metrics)
                                          ├──GET──► Loki (error/warning logs)
@@ -173,7 +174,13 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - Collectors run concurrently; a failing source becomes an `errors` entry, never a crash, and
   caps the confidence of every cause that needed it.
 - `rules-v1` is ten known causes with explainable confidence arithmetic. It stays as the
-  baseline the LLM (5.3) is measured against in Phase 6.
+  baseline the LLM is measured against in Phase 6.
+- **AI second opinion (5.3):** after the rules decide, an LLM may analyse the same evidence.
+  Its answer is advisory (`llm` + `agreement` in the report); the rules' conclusion is always
+  the official one. It has no tools, and plain code (`app/llm/guard.py`) removes every claim
+  that cites no evidence, invented evidence or invented numbers, and rejects an answer whose
+  cause isn't grounded in abnormal evidence. The default provider is `none`; the kind cluster
+  runs an offline `fake`; the paid Claude API (`anthropic`) is not enabled.
 - The only pod with a Kubernetes API token; the chart gives every other pod none. See
   [investigator.md](investigator.md).
 

@@ -2,7 +2,7 @@
 
 - POST /investigations/evidence (5.1): collect the evidence for an incident and return it.
 - POST /investigations (5.2): investigate (app/graph.py), store the RCA report in
-  incident-manager, return it.
+  incident-manager, return it. Since 5.3 the report may carry an AI second opinion.
 
 Read-only towards the cluster. The one thing written anywhere is the report, to incident-manager.
 """
@@ -20,6 +20,7 @@ from app.collectors.incident import IncidentNotFound
 from app.config import Settings, get_settings
 from app.evidence import EvidenceBundle, InvestigationRequest
 from app.graph import investigate
+from app.llm.client import LlmSetup
 from app.metrics import INVESTIGATION_DURATION, INVESTIGATIONS, REPORT_STORE_FAILURES
 from app.report import InvestigationResult, RcaReport
 
@@ -37,6 +38,11 @@ class Clients:
 def get_clients(request: Request) -> Clients:
     """The HTTP clients created at start-up (app/main.py). Tests replace this."""
     return request.app.state.clients
+
+
+def get_llm(request: Request) -> LlmSetup:
+    """The AI set-up created at start-up (app/main.py, LLM_PROVIDER). Tests replace this."""
+    return request.app.state.llm
 
 
 @router.post("/evidence", response_model=EvidenceBundle)
@@ -85,16 +91,19 @@ async def run_investigation(
     body: InvestigationRequest,
     clients: Annotated[Clients, Depends(get_clients)],
     settings: Annotated[Settings, Depends(get_settings)],
+    llm: Annotated[LlmSetup, Depends(get_llm)],
 ) -> InvestigationResult:
     """Investigate one incident: evidence, rule-based hypotheses, a structured RCA report.
 
     The report is stored in incident-manager (GET /incidents/{id}/rca) when RCA_TOKEN is set;
     `stored` says whether that worked. 404 / 502 as for /investigations/evidence.
+    With LLM_PROVIDER set, `llm` holds the AI second opinion and `agreement` how it compares;
+    the conclusion is always the rules'.
     """
     start = time.perf_counter()
     try:
         rca, _steps = await investigate(body.incident_id, settings=settings,
-                                        http=clients.http, kube=clients.kube)
+                                        http=clients.http, kube=clients.kube, llm=llm)
     except IncidentNotFound:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Incident {body.incident_id} not found")
     except httpx.HTTPError as exc:
