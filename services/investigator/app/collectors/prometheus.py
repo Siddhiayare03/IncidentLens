@@ -10,7 +10,7 @@ so "abnormal" here means what it means for the alerts.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.collectors.base import DEPENDENCIES, CollectContext, format_value
 from app.evidence import EvidenceDraft, Signal
@@ -21,7 +21,7 @@ POD_SERVICE = "incidentlens:pod_service:info"
 
 @dataclass(frozen=True)
 class Stats:
-    before_avg: float | None   # average before the incident started (the baseline)
+    before_avg: float | None   # average of the baseline (until DETECTION_LEAD_MINUTES before the start)
     during_max: float | None   # highest value from the incident start on
     during_min: float | None
     last: float                # the most recent value
@@ -151,12 +151,12 @@ def checks_for(service: str, namespace: str) -> list[MetricCheck]:
     return checks
 
 
-def summarize(values: list[list], incident_started: datetime) -> Stats | None:
+def summarize(values: list[list], problem_began: datetime) -> Stats | None:
     """Reduce [[unix_time, "value"], ...] to the few numbers worth keeping."""
     points = [(float(t), float(v)) for t, v in values if v not in ("NaN", "+Inf", "-Inf")]
     if not points:
         return None
-    split = incident_started.timestamp()
+    split = problem_began.timestamp()
     before = [v for t, v in points if t < split]
     during = [(t, v) for t, v in points if t >= split]
     max_point = max(during, key=lambda p: p[1]) if during else None
@@ -172,11 +172,11 @@ def summarize(values: list[list], incident_started: datetime) -> Stats | None:
 def _describe(check: MetricCheck, stats: Stats) -> str:
     parts = []
     if stats.before_avg is not None:
-        parts.append(f"before the incident {format_value(stats.before_avg, check.unit)} on average")
+        parts.append(f"baseline {format_value(stats.before_avg, check.unit)} on average")
     if check.low_is_bad and stats.during_min is not None:
-        parts.append(f"during it down to {format_value(stats.during_min, check.unit)}")
+        parts.append(f"around the incident down to {format_value(stats.during_min, check.unit)}")
     elif stats.during_max is not None:
-        parts.append(f"during it up to {format_value(stats.during_max, check.unit)}")
+        parts.append(f"around the incident up to {format_value(stats.during_max, check.unit)}")
     parts.append(f"now {format_value(stats.last, check.unit)}")
     return f"{check.title}: " + ", ".join(parts) + "."
 
@@ -185,6 +185,8 @@ async def collect(ctx: CollectContext) -> list[EvidenceDraft]:
     window_seconds = (ctx.window.end - ctx.window.start).total_seconds()
     # About 60 points per series: enough to see a trend, small enough to keep.
     step = max(30, int(window_seconds // 60))
+    # The baseline ends a little before the incident start: the alert came after the problem began.
+    problem_began = ctx.incident_started - timedelta(minutes=ctx.settings.detection_lead_minutes)
     drafts: list[EvidenceDraft] = []
     for check in checks_for(ctx.service, ctx.namespace):
         response = await ctx.http.get(
@@ -200,7 +202,7 @@ async def collect(ctx: CollectContext) -> list[EvidenceDraft]:
         result = response.json()["data"]["result"]
         if not result:
             continue  # this service has no such metric (e.g. postgres has no HTTP metrics)
-        stats = summarize(result[0]["values"], ctx.incident_started)
+        stats = summarize(result[0]["values"], problem_began)
         if stats is None:
             continue
         drafts.append(EvidenceDraft(
