@@ -1,0 +1,383 @@
+{
+ "name": "239878a2",
+ "description": "Evidence from the report stored at 2026-12-09T09:38:35.996855Z (rules-v1+llm-fake). Label source: OOM drill after the 5.2 deploy, 2026-12-09 07:56 (docs/investigator.md)",
+ "synthetic": false,
+ "cause": null,
+ "also_accept": [],
+ "stored": {
+  "conclusion": "root_cause",
+  "root_cause": "oom",
+  "confidence": 0.9,
+  "method": "rules-v1+llm-fake",
+  "duration_seconds": 0.209
+ },
+ "bundle": {
+  "incident_id": "239878a2-d706-4e8a-9460-ba118c015ddf",
+  "service": "payments",
+  "window": {
+   "start": "2026-12-09T07:25:50.330000Z",
+   "end": "2026-12-09T08:08:20.330000Z"
+  },
+  "collected_at": "2026-12-09T09:38:35.996855Z",
+  "evidence": [
+   {
+    "id": "E1",
+    "source": "incident",
+    "kind": "incident.summary",
+    "title": "Incident: payments was killed for using too much memory",
+    "summary": "payments incident, sev2, resolved, started 2026-12-09T07:55:50.330000Z. Alerts: IncidentLensOOMKilled (resolved).",
+    "signal": "info",
+    "query": "GET http://incident-manager:8004/incidents/239878a2-d706-4e8a-9460-ba118c015ddf",
+    "data": {
+     "id": "239878a2-d706-4e8a-9460-ba118c015ddf",
+     "alerts": [
+      {
+       "status": "resolved",
+       "ends_at": "2026-12-09T07:58:20.330000Z",
+       "summary": "payments was killed for using too much memory",
+       "category": "degraded",
+       "alertname": "IncidentLensOOMKilled",
+       "starts_at": "2026-12-09T07:55:50.330000Z"
+      }
+     ],
+     "status": "resolved",
+     "service": "payments",
+     "severity": "sev2",
+     "started_at": "2026-12-09T07:55:50.330000Z",
+     "resolved_at": "2026-12-09T07:58:20.330000Z"
+    }
+   },
+   {
+    "id": "E2",
+    "source": "kubernetes",
+    "kind": "k8s.workload",
+    "title": "payments: Deployment status",
+    "summary": "Deployment payments: 1/1 pods ready. Image: ghcr.io/siddhiayare03/incidentlens-payments:sha-3a4aad0.",
+    "signal": "normal",
+    "query": "GET /apis/apps/v1/namespaces/incidentlens/deployments/payments",
+    "data": {
+     "kind": "Deployment",
+     "ready": 1,
+     "images": [
+      "ghcr.io/siddhiayare03/incidentlens-payments:sha-3a4aad0"
+     ],
+     "desired": 1,
+     "updated": 1,
+     "conditions": {
+      "Available": {
+       "reason": "MinimumReplicasAvailable",
+       "status": "True",
+       "message": "Deployment has minimum availability."
+      },
+      "Progressing": {
+       "reason": "NewReplicaSetAvailable",
+       "status": "True",
+       "message": "ReplicaSet \"payments-785cc49f8\" has successfully progressed."
+      }
+     },
+     "unavailable": 0
+    }
+   },
+   {
+    "id": "E3",
+    "source": "kubernetes",
+    "kind": "k8s.pods",
+    "title": "payments: pods",
+    "summary": "1 pod(s), all containers running, no restarts in the window.",
+    "signal": "normal",
+    "query": "GET /api/v1/namespaces/incidentlens/pods?labelSelector=app.kubernetes.io/name=payments",
+    "data": {
+     "pods": [
+      {
+       "pod": "payments-785cc49f8-gwlw9",
+       "phase": "Running",
+       "created": "2026-12-09T09:37:48Z",
+       "containers": [
+        {
+         "image": "ghcr.io/siddhiayare03/incidentlens-payments:sha-3a4aad0",
+         "ready": true,
+         "restarts": 0,
+         "container": "payments"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "id": "E4",
+    "source": "kubernetes",
+    "kind": "k8s.events",
+    "title": "payments: Kubernetes events",
+    "summary": "No Kubernetes events for payments in the window.",
+    "signal": "normal",
+    "query": "GET /api/v1/namespaces/incidentlens/events",
+    "data": {
+     "events": []
+    }
+   },
+   {
+    "id": "E5",
+    "source": "kubernetes",
+    "kind": "k8s.rollouts",
+    "title": "payments: rollout history",
+    "summary": "2 new version(s) created inside the investigation window. revision 41 at 2026-12-09T07:46:40Z: payments: image ghcr.io/siddhiayare03/incidentlens-payments:sha-63a6227 -> ghcr.io/siddhiayare03/incidentlens-payments:sha-5ec1690; revision 40 at 2026-12-09T07:52:24Z: payments: env CHAOS_MEMORY_LEAK_MB_PER_MIN added (30).",
+    "signal": "abnormal",
+    "query": "GET /apis/apps/v1/namespaces/incidentlens/replicasets?labelSelector=app.kubernetes.io/name=payments",
+    "data": {
+     "history": [
+      {
+       "pods": 1,
+       "ready": 1,
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-payments:sha-3a4aad0"
+       ],
+       "created": "2026-12-09T09:37:48Z",
+       "revision": 43,
+       "replicaset": "payments-785cc49f8",
+       "created_in_window": false
+      },
+      {
+       "pods": 0,
+       "ready": 0,
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-payments:sha-9a88ffd"
+       ],
+       "created": "2026-12-09T08:25:25Z",
+       "revision": 42,
+       "replicaset": "payments-f496c889d",
+       "created_in_window": false
+      },
+      {
+       "pods": 0,
+       "ready": 0,
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-payments:sha-5ec1690"
+       ],
+       "created": "2026-12-09T07:46:40Z",
+       "revision": 41,
+       "replicaset": "payments-7f98c8df68",
+       "created_in_window": true
+      },
+      {
+       "pods": 0,
+       "ready": 0,
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-payments:sha-5ec1690"
+       ],
+       "created": "2026-12-09T07:52:24Z",
+       "revision": 40,
+       "replicaset": "payments-76fc55679",
+       "created_in_window": true
+      },
+      {
+       "pods": 0,
+       "ready": 0,
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-payments:sha-63a6227"
+       ],
+       "created": "2026-12-09T07:08:48Z",
+       "revision": 38,
+       "replicaset": "payments-7d67f5fc8d",
+       "created_in_window": false
+      }
+     ],
+     "changes_in_window": [
+      "payments: image ghcr.io/siddhiayare03/incidentlens-payments:sha-63a6227 -> ghcr.io/siddhiayare03/incidentlens-payments:sha-5ec1690",
+      "payments: env CHAOS_MEMORY_LEAK_MB_PER_MIN added (30)"
+     ],
+     "rollouts_in_window": [
+      {
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-payments:sha-5ec1690"
+       ],
+       "changes": [
+        "payments: image ghcr.io/siddhiayare03/incidentlens-payments:sha-63a6227 -> ghcr.io/siddhiayare03/incidentlens-payments:sha-5ec1690"
+       ],
+       "created": "2026-12-09T07:46:40Z",
+       "revision": 41,
+       "replicaset": "payments-7f98c8df68"
+      },
+      {
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-payments:sha-5ec1690"
+       ],
+       "changes": [
+        "payments: env CHAOS_MEMORY_LEAK_MB_PER_MIN added (30)"
+       ],
+       "created": "2026-12-09T07:52:24Z",
+       "revision": 40,
+       "replicaset": "payments-76fc55679"
+      }
+     ]
+    }
+   },
+   {
+    "id": "E6",
+    "source": "prometheus",
+    "kind": "metric.scrape_up",
+    "title": "payments: Prometheus can scrape it",
+    "summary": "payments: Prometheus can scrape it: baseline 1 on average, around the incident down to 0, now 1.",
+    "signal": "abnormal",
+    "query": "(sum(up{namespace=\"incidentlens\", service=\"payments\"})) or on () (0 * max(up))",
+    "data": {
+     "last": 1.0,
+     "unit": "count",
+     "max_at": "2026-12-09T07:46:08.330000+00:00",
+     "before_avg": 1.0,
+     "during_max": 1.0,
+     "during_min": 0.0,
+     "step_seconds": 42
+    }
+   },
+   {
+    "id": "E7",
+    "source": "prometheus",
+    "kind": "metric.request_rate",
+    "title": "payments: requests per second",
+    "summary": "payments: requests per second: baseline 0.33 req/s on average, around the incident up to 0.33 req/s, now 0.33 req/s.",
+    "signal": "info",
+    "query": "sum(rate(http_requests_total{namespace=\"incidentlens\", service=\"payments\"}[5m]))",
+    "data": {
+     "last": 0.32595972915709776,
+     "unit": "req/s",
+     "max_at": "2026-12-09T07:53:50.330000+00:00",
+     "before_avg": 0.3265953631230893,
+     "during_max": 0.3322407716962173,
+     "during_min": 0.26918416675348134,
+     "step_seconds": 42
+    }
+   },
+   {
+    "id": "E8",
+    "source": "prometheus",
+    "kind": "metric.latency_p95",
+    "title": "payments: P95 latency",
+    "summary": "payments: P95 latency: baseline 5 ms on average, around the incident up to 5 ms, now 5 ms.",
+    "signal": "normal",
+    "query": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace=\"incidentlens\", service=\"payments\"}[5m])))",
+    "data": {
+     "last": 0.00475,
+     "unit": "seconds",
+     "max_at": "2026-12-09T07:53:50.330000+00:00",
+     "before_avg": 0.004749999999999999,
+     "during_max": 0.004887762522496292,
+     "during_min": 0.004749999999999999,
+     "step_seconds": 42
+    }
+   },
+   {
+    "id": "E9",
+    "source": "prometheus",
+    "kind": "metric.cpu_vs_limit",
+    "title": "payments: CPU used, as a share of its limit",
+    "summary": "payments: CPU used, as a share of its limit: baseline 1.8 % on average, around the incident up to 7.6 %, now 1.9 %.",
+    "signal": "normal",
+    "query": "sum(sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{namespace=\"incidentlens\", container!=\"\"}[5m])) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"payments\"}) / sum(sum by (namespace, pod) (kube_pod_container_resource_limits{namespace=\"incidentlens\", resource=\"cpu\"}) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"payments\"})",
+    "data": {
+     "last": 0.01941742286139818,
+     "unit": "ratio",
+     "max_at": "2026-12-09T07:55:56.330000+00:00",
+     "before_avg": 0.018303367748440203,
+     "during_max": 0.07610801288122865,
+     "during_min": 0.017451708715517305,
+     "step_seconds": 42
+    }
+   },
+   {
+    "id": "E10",
+    "source": "prometheus",
+    "kind": "metric.cpu_throttling",
+    "title": "payments: share of CPU periods throttled",
+    "summary": "payments: share of CPU periods throttled: baseline 0.0 % on average, around the incident up to 33.5 %, now 0.5 %.",
+    "signal": "normal",
+    "query": "sum(sum by (namespace, pod) (rate(container_cpu_cfs_throttled_periods_total{namespace=\"incidentlens\", container!=\"\"}[5m])) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"payments\"}) / sum(sum by (namespace, pod) (rate(container_cpu_cfs_periods_total{namespace=\"incidentlens\", container!=\"\"}[5m])) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"payments\"})",
+    "data": {
+     "last": 0.0046801872074883,
+     "unit": "ratio",
+     "max_at": "2026-12-09T07:47:32.330000+00:00",
+     "before_avg": 0.0,
+     "during_max": 0.3345305465016393,
+     "during_min": 0.0,
+     "step_seconds": 42
+    }
+   },
+   {
+    "id": "E11",
+    "source": "prometheus",
+    "kind": "metric.memory_vs_limit",
+    "title": "payments: memory used, as a share of its limit",
+    "summary": "payments: memory used, as a share of its limit: baseline 37.1 % on average, around the incident up to 101.7 %, now 36.4 %.",
+    "signal": "abnormal",
+    "query": "sum(sum by (namespace, pod) (container_memory_working_set_bytes{namespace=\"incidentlens\", container!=\"\"}) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"payments\"}) / sum(sum by (namespace, pod) (kube_pod_container_resource_limits{namespace=\"incidentlens\", resource=\"memory\"}) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"payments\"})",
+    "data": {
+     "last": 0.364044189453125,
+     "unit": "ratio",
+     "max_at": "2026-12-09T07:55:14.330000+00:00",
+     "before_avg": 0.3714178677262931,
+     "during_max": 1.01727294921875,
+     "during_min": 0.1930694580078125,
+     "step_seconds": 42
+    }
+   },
+   {
+    "id": "E12",
+    "source": "prometheus",
+    "kind": "metric.restarts",
+    "title": "payments: container restarts (per 5 min)",
+    "summary": "payments: container restarts (per 5 min): baseline 0 on average, around the incident up to 1, now 0.",
+    "signal": "abnormal",
+    "query": "sum(sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=\"incidentlens\"}[5m])) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"payments\"})",
+    "data": {
+     "last": 0.0,
+     "unit": "count",
+     "max_at": "2026-12-09T07:55:56.330000+00:00",
+     "before_avg": 0.0,
+     "during_max": 1.1054327654987721,
+     "during_min": 0.0,
+     "step_seconds": 42
+    }
+   },
+   {
+    "id": "E13",
+    "source": "loki",
+    "kind": "logs.errors",
+    "title": "payments: error and warning logs",
+    "summary": "payments wrote 2 error/warning lines (2 WARNING). Most common: \"CHAOS EXPERIMENT ACTIVE: memory leak <n> MB/min (CHAOS_* settings, docs/chaos.md)\" (2x).",
+    "signal": "info",
+    "query": "{namespace=\"incidentlens\", app=\"payments\"} |~ \"(?i)(error|fatal|panic|exception|traceback|critical)\"\n{namespace=\"incidentlens\", app=\"payments\"} |~ \"(?i)warn\" !~ \"(?i)(error|fatal|panic|exception|traceback|critical)\"",
+    "data": {
+     "top": [
+      {
+       "count": 2,
+       "level": "WARNING",
+       "example": "CHAOS EXPERIMENT ACTIVE: memory leak 30 MB/min (CHAOS_* settings, docs/chaos.md)",
+       "template": "CHAOS EXPERIMENT ACTIVE: memory leak <n> MB/min (CHAOS_* settings, docs/chaos.md)",
+       "last_seen": "2026-12-09T07:55:21.482200+00:00",
+       "first_seen": "2026-12-09T07:52:32.612513+00:00"
+      }
+     ],
+     "lines": 2,
+     "levels": {
+      "WARNING": 2
+     },
+     "truncated": false,
+     "distinct_messages": 1
+    }
+   },
+   {
+    "id": "E14",
+    "source": "tempo",
+    "kind": "traces.problems",
+    "title": "payments: failed or slow requests (traces)",
+    "summary": "No failed or slow (> 500 ms) traces for payments in the window.",
+    "signal": "normal",
+    "query": "{ resource.service.name = \"payments\" && (status = error || duration > 500ms) }",
+    "data": {
+     "traces": 0
+    }
+   }
+  ],
+  "errors": []
+ }
+}

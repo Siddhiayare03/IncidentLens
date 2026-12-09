@@ -108,7 +108,9 @@ answers 200 with `"stored": false` and `store_error`: the report is not lost.
 
 **Why a graph for plain rules?** In 5.3 an LLM step joins. With the steps already separate
 nodes, that is one more node and an edge, not a rewrite, and the rules stay as the baseline the
-LLM has to beat (Phase 6 measures both on the same incidents).
+LLM has to beat. [evaluation.md](evaluation.md) scores the rules on frozen incidents; the same
+harness compares a real model with them once a paid provider is approved (the fake only repeats
+the rules, so comparing it would measure nothing).
 
 ### The rule catalogue (`rules-v1`, `app/rules.py`)
 
@@ -312,7 +314,8 @@ connection strings, and `PASSWORD=` / `"token": "…"` style values.
 | `used` | The checked answer is in `analysis`; `agreement` compares it with the rules | `rules-v1+llm-<provider>` |
 
 `agreement`: `agree` (same cause, or both inconclusive), `disagree`, `llm_only` (only the AI
-names a cause), `rules_only` (only the rules do). Phase 6 measures which one is right more often.
+names a cause), `rules_only` (only the rules do). Which one is right more often needs a real model
+to measure; with the fake, [evaluation.md](evaluation.md) measures the guard instead.
 
 ### Cost controls and the prompt preview
 
@@ -672,7 +675,7 @@ The last one is the right answer for what is left: after three days the Kubernet
 gone (deleted after an hour) and the bad ReplicaSet was pruned, so only the alert remains, and
 an alert alone is not confirmation. This is not yet a fair accuracy figure: the rules were
 improved while looking at these incidents. The drills after deployment (below) and Phase 6's
-evaluation are the real test.
+evaluation are the real test: see [evaluation.md](evaluation.md) for the measured results.
 
 What the first run (before the fixes) got wrong, and the fixes:
 

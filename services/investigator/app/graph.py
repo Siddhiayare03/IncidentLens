@@ -367,19 +367,24 @@ def after_ask_ai(state: InvestigationState) -> str:
     return "check_ai" if state.get("llm_reply") is not None else "report"
 
 
-def build_graph():
+def build_graph(*, from_bundle: bool = False):
+    """The workflow. from_bundle=True: start after collect, on evidence saved earlier (C3 replay)."""
     graph = StateGraph(InvestigationState)
-    graph.add_node("triage", triage)
-    graph.add_node("collect", collect)
+    if not from_bundle:
+        graph.add_node("triage", triage)
+        graph.add_node("collect", collect)
     graph.add_node("hypothesize", hypothesize)
     graph.add_node("verify", verify)
     graph.add_node("decide", decide)
     graph.add_node("ask_ai", ask_ai)
     graph.add_node("check_ai", check_ai)
     graph.add_node("report", report)
-    graph.add_edge(START, "triage")
-    graph.add_edge("triage", "collect")
-    graph.add_conditional_edges("collect", after_collect, ["hypothesize", "decide"])
+    if from_bundle:
+        graph.add_conditional_edges(START, after_collect, ["hypothesize", "decide"])
+    else:
+        graph.add_edge(START, "triage")
+        graph.add_edge("triage", "collect")
+        graph.add_conditional_edges("collect", after_collect, ["hypothesize", "decide"])
     graph.add_conditional_edges("hypothesize", after_hypothesize, ["verify", "decide"])
     graph.add_edge("verify", "decide")
     graph.add_conditional_edges("decide", after_decide, ["ask_ai", "report"])
@@ -390,6 +395,7 @@ def build_graph():
 
 
 GRAPH = build_graph()
+REPLAY_GRAPH = build_graph(from_bundle=True)
 
 
 async def run_graph(incident_id: UUID, *, settings, http, kube, llm: LlmSetup | None = None,
@@ -417,3 +423,20 @@ async def investigate(incident_id: UUID, *, settings, http, kube, llm: LlmSetup 
                 f" ({rca.agreement})" if rca.agreement else "",
                 extra={"incident_id": str(incident_id), "service": rca.service})
     return rca, state["steps"]
+
+
+async def investigate_bundle(bundle: EvidenceBundle, *, llm: LlmSetup | None = None,
+                             now: datetime | None = None) -> tuple[RcaReport, list[str]]:
+    """Run the rules (and the AI step, if `llm` is given) on evidence collected earlier.
+
+    The same nodes and edges as investigate(), minus triage and collect: nothing is read from
+    the cluster, so the same bundle always gives the same answer. Used by the evaluation
+    (app/evaluate.py) to replay frozen incidents offline.
+    """
+    state = await REPLAY_GRAPH.ainvoke(
+        {"incident_id": bundle.incident_id, "now": now or bundle.collected_at,
+         "started": time.perf_counter(), "bundle": bundle,
+         "candidates": [rule.cause for rule in rules.rules_for(bundle.service)], "steps": []},
+        config={"configurable": {"llm": llm}},
+    )
+    return state["report"], state["steps"]

@@ -1,0 +1,508 @@
+{
+ "name": "a98bf3ef",
+ "description": "Evidence from the report stored at 2026-12-09T17:13:34.530563Z (rules-v1+llm-fake). Label source: bad-image drill, 2026-12-09 16:01 (the first automatic investigation, C2)",
+ "synthetic": false,
+ "cause": null,
+ "also_accept": [],
+ "stored": {
+  "conclusion": "root_cause",
+  "root_cause": "bad_image",
+  "confidence": 0.9,
+  "method": "rules-v1+llm-fake",
+  "duration_seconds": 0.418
+ },
+ "bundle": {
+  "incident_id": "a98bf3ef-8ac4-48bf-84f7-101d12b69199",
+  "service": "orders",
+  "window": {
+   "start": "2026-12-09T15:31:20.330000Z",
+   "end": "2026-12-09T17:13:34.530563Z"
+  },
+  "collected_at": "2026-12-09T17:13:34.530563Z",
+  "evidence": [
+   {
+    "id": "E1",
+    "source": "incident",
+    "kind": "incident.summary",
+    "title": "Incident: orders: container image cannot be pulled",
+    "summary": "orders incident, sev4, open, started 2026-12-09T16:01:20.330000Z. Alerts: IncidentLensImagePullFailure (resolved), IncidentLensRolloutStuck (resolved), IncidentLensImagePullFailure (firing), IncidentLensRolloutStuck (firing).",
+    "signal": "info",
+    "query": "GET http://incident-manager:8004/incidents/a98bf3ef-8ac4-48bf-84f7-101d12b69199",
+    "data": {
+     "id": "a98bf3ef-8ac4-48bf-84f7-101d12b69199",
+     "alerts": [
+      {
+       "status": "resolved",
+       "ends_at": "2026-12-09T16:22:20.330000Z",
+       "summary": "orders: container image cannot be pulled",
+       "category": "risk",
+       "alertname": "IncidentLensImagePullFailure",
+       "starts_at": "2026-12-09T16:01:20.330000Z"
+      },
+      {
+       "status": "resolved",
+       "ends_at": "2026-12-09T16:22:20.330000Z",
+       "summary": "orders: rollout is stuck",
+       "category": "risk",
+       "alertname": "IncidentLensRolloutStuck",
+       "starts_at": "2026-12-09T16:03:50.330000Z"
+      },
+      {
+       "status": "firing",
+       "ends_at": null,
+       "summary": "orders: container image cannot be pulled",
+       "category": "risk",
+       "alertname": "IncidentLensImagePullFailure",
+       "starts_at": "2026-12-09T16:25:20.330000Z"
+      },
+      {
+       "status": "firing",
+       "ends_at": null,
+       "summary": "orders: rollout is stuck",
+       "category": "risk",
+       "alertname": "IncidentLensRolloutStuck",
+       "starts_at": "2026-12-09T16:27:50.330000Z"
+      }
+     ],
+     "status": "open",
+     "service": "orders",
+     "severity": "sev4",
+     "started_at": "2026-12-09T16:01:20.330000Z",
+     "resolved_at": null
+    }
+   },
+   {
+    "id": "E2",
+    "source": "kubernetes",
+    "kind": "k8s.workload",
+    "title": "orders: Deployment status",
+    "summary": "Deployment orders: 1 unavailable; rollout stuck (ProgressDeadlineExceeded). Image: ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist.",
+    "signal": "abnormal",
+    "query": "GET /apis/apps/v1/namespaces/incidentlens/deployments/orders",
+    "data": {
+     "kind": "Deployment",
+     "ready": 1,
+     "images": [
+      "ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist"
+     ],
+     "desired": 1,
+     "updated": 1,
+     "conditions": {
+      "Available": {
+       "reason": "MinimumReplicasAvailable",
+       "status": "True",
+       "message": "Deployment has minimum availability."
+      },
+      "Progressing": {
+       "reason": "ProgressDeadlineExceeded",
+       "status": "False",
+       "message": "ReplicaSet \"orders-64d8d5885\" has timed out progressing."
+      }
+     },
+     "unavailable": 1
+    }
+   },
+   {
+    "id": "E3",
+    "source": "kubernetes",
+    "kind": "k8s.pods",
+    "title": "orders: pods",
+    "summary": "orders-64d8d5885-hlvkz/orders waiting: ImagePullBackOff.",
+    "signal": "abnormal",
+    "query": "GET /api/v1/namespaces/incidentlens/pods?labelSelector=app.kubernetes.io/name=orders",
+    "data": {
+     "pods": [
+      {
+       "pod": "orders-64d8d5885-hlvkz",
+       "phase": "Pending",
+       "created": "2026-12-09T15:58:19Z",
+       "containers": [
+        {
+         "image": "ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist",
+         "ready": false,
+         "waiting": "ImagePullBackOff",
+         "restarts": 0,
+         "container": "orders",
+         "waiting_message": "Back-off pulling image \"ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist\": ErrImagePull: rpc error: code = NotFound desc = failed to pull and unpack image \"ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist\": failed to resolve reference \"ghcr.io/siddhiayare03/incidentlens-o"
+        }
+       ]
+      },
+      {
+       "pod": "orders-757f56788f-bbv84",
+       "phase": "Running",
+       "created": "2026-12-09T15:39:11Z",
+       "containers": [
+        {
+         "image": "ghcr.io/siddhiayare03/incidentlens-orders:sha-1a52190",
+         "ready": true,
+         "restarts": 0,
+         "container": "orders"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "id": "E4",
+    "source": "kubernetes",
+    "kind": "k8s.events",
+    "title": "orders: Kubernetes events",
+    "summary": "Warning events: Failed on Pod/orders-64d8d5885-hlvkz (283x): Error: ImagePullBackOff.",
+    "signal": "abnormal",
+    "query": "GET /api/v1/namespaces/incidentlens/events",
+    "data": {
+     "events": [
+      {
+       "type": "Warning",
+       "count": 283,
+       "object": "Pod/orders-64d8d5885-hlvkz",
+       "reason": "Failed",
+       "message": "Error: ImagePullBackOff",
+       "last_seen": "2026-12-09T17:13:03+00:00"
+      },
+      {
+       "type": "Normal",
+       "count": 283,
+       "object": "Pod/orders-64d8d5885-hlvkz",
+       "reason": "BackOff",
+       "message": "Back-off pulling image \"ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist\"",
+       "last_seen": "2026-12-09T17:13:03+00:00"
+      }
+     ]
+    }
+   },
+   {
+    "id": "E5",
+    "source": "kubernetes",
+    "kind": "k8s.rollouts",
+    "title": "orders: rollout history",
+    "summary": "2 new version(s) created inside the investigation window. revision 56 at 2026-12-09T15:39:11Z: orders: image ghcr.io/siddhiayare03/incidentlens-orders:sha-cf57b5c -> ghcr.io/siddhiayare03/incidentlens-orders:sha-1a52190; revision 57 at 2026-12-09T15:58:19Z: orders: image ghcr.io/siddhiayare03/incidentlens-orders:sha-1a52190 -> ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist.",
+    "signal": "abnormal",
+    "query": "GET /apis/apps/v1/namespaces/incidentlens/replicasets?labelSelector=app.kubernetes.io/name=orders",
+    "data": {
+     "history": [
+      {
+       "pods": 1,
+       "ready": 0,
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist"
+       ],
+       "created": "2026-12-09T15:58:19Z",
+       "revision": 57,
+       "replicaset": "orders-64d8d5885",
+       "created_in_window": true
+      },
+      {
+       "pods": 1,
+       "ready": 1,
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-orders:sha-1a52190"
+       ],
+       "created": "2026-12-09T15:39:11Z",
+       "revision": 56,
+       "replicaset": "orders-757f56788f",
+       "created_in_window": true
+      },
+      {
+       "pods": 0,
+       "ready": 0,
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-orders:sha-cf57b5c"
+       ],
+       "created": "2026-12-09T15:27:27Z",
+       "revision": 55,
+       "replicaset": "orders-56b9fdcf89",
+       "created_in_window": false
+      },
+      {
+       "pods": 0,
+       "ready": 0,
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-orders:sha-ea79b6c"
+       ],
+       "created": "2026-12-09T09:51:21Z",
+       "revision": 54,
+       "replicaset": "orders-587fc8c6d7",
+       "created_in_window": false
+      },
+      {
+       "pods": 0,
+       "ready": 0,
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-orders:sha-3a4aad0"
+       ],
+       "created": "2026-12-09T09:37:48Z",
+       "revision": 53,
+       "replicaset": "orders-c5789bb84",
+       "created_in_window": false
+      }
+     ],
+     "changes_in_window": [
+      "orders: image ghcr.io/siddhiayare03/incidentlens-orders:sha-cf57b5c -> ghcr.io/siddhiayare03/incidentlens-orders:sha-1a52190",
+      "orders: image ghcr.io/siddhiayare03/incidentlens-orders:sha-1a52190 -> ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist"
+     ],
+     "rollouts_in_window": [
+      {
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-orders:sha-1a52190"
+       ],
+       "changes": [
+        "orders: image ghcr.io/siddhiayare03/incidentlens-orders:sha-cf57b5c -> ghcr.io/siddhiayare03/incidentlens-orders:sha-1a52190"
+       ],
+       "created": "2026-12-09T15:39:11Z",
+       "revision": 56,
+       "replicaset": "orders-757f56788f"
+      },
+      {
+       "images": [
+        "ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist"
+       ],
+       "changes": [
+        "orders: image ghcr.io/siddhiayare03/incidentlens-orders:sha-1a52190 -> ghcr.io/siddhiayare03/incidentlens-orders:chaos-does-not-exist"
+       ],
+       "created": "2026-12-09T15:58:19Z",
+       "revision": 57,
+       "replicaset": "orders-64d8d5885"
+      }
+     ]
+    }
+   },
+   {
+    "id": "E6",
+    "source": "prometheus",
+    "kind": "metric.scrape_up",
+    "title": "orders: Prometheus can scrape it",
+    "summary": "orders: Prometheus can scrape it: baseline 1 on average, around the incident down to 0, now 1.",
+    "signal": "abnormal",
+    "query": "(sum(up{namespace=\"incidentlens\", service=\"orders\"})) or on () (0 * max(up))",
+    "data": {
+     "last": 1.0,
+     "unit": "count",
+     "max_at": "2026-12-09T15:51:44.330000+00:00",
+     "before_avg": 1.0,
+     "during_max": 1.0,
+     "during_min": 0.0,
+     "step_seconds": 102
+    }
+   },
+   {
+    "id": "E7",
+    "source": "prometheus",
+    "kind": "metric.request_rate",
+    "title": "orders: requests per second",
+    "summary": "orders: requests per second: baseline 0.31 req/s on average, around the incident up to 0.36 req/s, now 0.36 req/s.",
+    "signal": "info",
+    "query": "sum(rate(http_requests_total{namespace=\"incidentlens\", service=\"orders\"}[5m]))",
+    "data": {
+     "last": 0.35557399272554874,
+     "unit": "req/s",
+     "max_at": "2026-12-09T16:44:26.330000+00:00",
+     "before_avg": 0.3101171624064181,
+     "during_max": 0.3629898511000815,
+     "during_min": 0.1372756079041428,
+     "step_seconds": 102
+    }
+   },
+   {
+    "id": "E8",
+    "source": "prometheus",
+    "kind": "metric.latency_p95",
+    "title": "orders: P95 latency",
+    "summary": "orders: P95 latency: baseline 20 ms on average, around the incident up to 13 ms, now 9 ms.",
+    "signal": "normal",
+    "query": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace=\"incidentlens\", service=\"orders\"}[5m])))",
+    "data": {
+     "last": 0.008999999999999998,
+     "unit": "seconds",
+     "max_at": "2026-12-09T16:34:14.330000+00:00",
+     "before_avg": 0.01996976279439112,
+     "during_max": 0.012875000000000004,
+     "during_min": 0.005958333333333324,
+     "step_seconds": 102
+    }
+   },
+   {
+    "id": "E9",
+    "source": "prometheus",
+    "kind": "metric.cpu_vs_limit",
+    "title": "orders: CPU used, as a share of its limit",
+    "summary": "orders: CPU used, as a share of its limit: baseline 3.8 % on average, around the incident up to 2.1 %, now 0.9 %.",
+    "signal": "normal",
+    "query": "sum(sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{namespace=\"incidentlens\", container!=\"\"}[5m])) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"orders\"}) / sum(sum by (namespace, pod) (kube_pod_container_resource_limits{namespace=\"incidentlens\", resource=\"cpu\"}) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"orders\"})",
+    "data": {
+     "last": 0.009044668955927003,
+     "unit": "ratio",
+     "max_at": "2026-12-09T15:58:32.330000+00:00",
+     "before_avg": 0.03773590504105972,
+     "during_max": 0.020518370058740572,
+     "during_min": 0.0007667774357821089,
+     "step_seconds": 102
+    }
+   },
+   {
+    "id": "E10",
+    "source": "prometheus",
+    "kind": "metric.cpu_throttling",
+    "title": "orders: share of CPU periods throttled",
+    "summary": "orders: share of CPU periods throttled: baseline 4.2 % on average, around the incident up to 1.2 %, now 0.0 %.",
+    "signal": "normal",
+    "query": "sum(sum by (namespace, pod) (rate(container_cpu_cfs_throttled_periods_total{namespace=\"incidentlens\", container!=\"\"}[5m])) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"orders\"}) / sum(sum by (namespace, pod) (rate(container_cpu_cfs_periods_total{namespace=\"incidentlens\", container!=\"\"}[5m])) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"orders\"})",
+    "data": {
+     "last": 0.0,
+     "unit": "ratio",
+     "max_at": "2026-12-09T16:32:32.330000+00:00",
+     "before_avg": 0.04158364707842512,
+     "during_max": 0.012126865671641791,
+     "during_min": 0.0,
+     "step_seconds": 102
+    }
+   },
+   {
+    "id": "E11",
+    "source": "prometheus",
+    "kind": "metric.memory_vs_limit",
+    "title": "orders: memory used, as a share of its limit",
+    "summary": "orders: memory used, as a share of its limit: baseline 59.5 % on average, around the incident up to 61.5 %, now 30.9 %.",
+    "signal": "normal",
+    "query": "sum(sum by (namespace, pod) (container_memory_working_set_bytes{namespace=\"incidentlens\", container!=\"\"}) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"orders\"}) / sum(sum by (namespace, pod) (kube_pod_container_resource_limits{namespace=\"incidentlens\", resource=\"memory\"}) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"orders\"})",
+    "data": {
+     "last": 0.3085784912109375,
+     "unit": "ratio",
+     "max_at": "2026-12-09T15:55:08.330000+00:00",
+     "before_avg": 0.5951360066731771,
+     "during_max": 0.614593505859375,
+     "during_min": 0.3067474365234375,
+     "step_seconds": 102
+    }
+   },
+   {
+    "id": "E12",
+    "source": "prometheus",
+    "kind": "metric.restarts",
+    "title": "orders: container restarts (per 5 min)",
+    "summary": "orders: container restarts (per 5 min): baseline 0 on average, around the incident up to 0, now 0.",
+    "signal": "normal",
+    "query": "sum(sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=\"incidentlens\"}[5m])) * on (namespace, pod) group_left () incidentlens:pod_service:info{service=\"orders\"})",
+    "data": {
+     "last": 0.0,
+     "unit": "count",
+     "max_at": "2026-12-09T15:51:44.330000+00:00",
+     "before_avg": 0.0,
+     "during_max": 0.0,
+     "during_min": 0.0,
+     "step_seconds": 102
+    }
+   },
+   {
+    "id": "E13",
+    "source": "prometheus",
+    "kind": "metric.postgres_up",
+    "title": "postgres: the exporter can log in (pg_up)",
+    "summary": "postgres: the exporter can log in (pg_up): baseline 1 on average, around the incident down to 0, now 1.",
+    "signal": "abnormal",
+    "query": "(max(pg_up)) or on () (0 * max(up))",
+    "data": {
+     "last": 1.0,
+     "unit": "count",
+     "max_at": "2026-12-09T15:51:44.330000+00:00",
+     "before_avg": 1.0,
+     "during_max": 1.0,
+     "during_min": 0.0,
+     "step_seconds": 102
+    }
+   },
+   {
+    "id": "E14",
+    "source": "prometheus",
+    "kind": "metric.postgres_connections",
+    "title": "postgres: connections in use, as a share of max_connections",
+    "summary": "postgres: connections in use, as a share of max_connections: baseline 5.0 % on average, around the incident up to 5.0 %, now 4.0 %.",
+    "signal": "normal",
+    "query": "sum(pg_stat_database_numbackends) / max(pg_settings_max_connections)",
+    "data": {
+     "last": 0.04,
+     "unit": "ratio",
+     "max_at": "2026-12-09T15:51:44.330000+00:00",
+     "before_avg": 0.05000000000000001,
+     "during_max": 0.05,
+     "during_min": 0.04,
+     "step_seconds": 102
+    }
+   },
+   {
+    "id": "E15",
+    "source": "loki",
+    "kind": "logs.errors",
+    "title": "orders: error and warning logs",
+    "summary": "orders wrote no error or warning lines in the window.",
+    "signal": "normal",
+    "query": "{namespace=\"incidentlens\", app=\"orders\"} |~ \"(?i)(error|fatal|panic|exception|traceback|critical)\"\n{namespace=\"incidentlens\", app=\"orders\"} |~ \"(?i)warn\" !~ \"(?i)(error|fatal|panic|exception|traceback|critical)\"",
+    "data": {
+     "lines": 0
+    }
+   },
+   {
+    "id": "E16",
+    "source": "loki",
+    "kind": "logs.errors",
+    "title": "postgres: error and warning logs",
+    "summary": "postgres wrote no error or warning lines in the window.",
+    "signal": "normal",
+    "query": "{namespace=\"incidentlens\", app=\"postgres\"} |~ \"(?i)(error|fatal|panic|exception|traceback|critical)\"\n{namespace=\"incidentlens\", app=\"postgres\"} |~ \"(?i)warn\" !~ \"(?i)(error|fatal|panic|exception|traceback|critical)\"",
+    "data": {
+     "lines": 0
+    }
+   },
+   {
+    "id": "E17",
+    "source": "tempo",
+    "kind": "traces.problems",
+    "title": "orders: failed or slow requests (traces)",
+    "summary": "8 failed or slow traces; most on \"GET /orders\" (8). Slowest: 3990 ms.",
+    "signal": "abnormal",
+    "query": "{ resource.service.name = \"orders\" && (status = error || duration > 500ms) }",
+    "data": {
+     "traces": 8,
+     "slowest": [
+      {
+       "start": "2026-12-09T15:39:36.262207+00:00",
+       "endpoint": "GET /orders",
+       "trace_id": "2c8d269c138625e55faa8befb2fbd177",
+       "duration_ms": 3990
+      },
+      {
+       "start": "2026-12-09T16:28:08.678731+00:00",
+       "endpoint": "GET /orders",
+       "trace_id": "633cdee5c14bdd2b5f9ac35bf1689b2b",
+       "duration_ms": 1098
+      },
+      {
+       "start": "2026-12-09T15:55:55.391231+00:00",
+       "endpoint": "GET /orders",
+       "trace_id": "bd3c807e94e393542042eb9da57bd38f",
+       "duration_ms": 1028
+      },
+      {
+       "start": "2026-12-09T17:02:20.050136+00:00",
+       "endpoint": "GET /orders",
+       "trace_id": "10e1b2da51bfc0f51ca2a3ecc17b308a",
+       "duration_ms": 986
+      },
+      {
+       "start": "2026-12-09T15:39:52.506605+00:00",
+       "endpoint": "GET /orders",
+       "trace_id": "57495008c2fe68149a161baa285bdd72",
+       "duration_ms": 978
+      }
+     ],
+     "truncated": false,
+     "by_endpoint": {
+      "GET /orders": 8
+     }
+    }
+   }
+  ],
+  "errors": []
+ }
+}
