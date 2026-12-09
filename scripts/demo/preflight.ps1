@@ -190,14 +190,16 @@ Invoke-Check 'Prometheus' {
     else { Add-Result 'Prometheus' 'PASS' "$($rules.Count) rules evaluated, 0 failing" }
 
     $alerts = (Get-ServiceApi 'monitoring' 'monitoring-kube-prometheus-prometheus' 9090 '/api/v1/alerts').data.alerts
-    $firing = @($alerts | Where-Object { $_.state -eq 'firing' -and $_.labels.alertname -ne 'Watchdog' })
+    # severity "none" = the stack's helper alerts: Watchdog (always on, proves alerting works) and
+    # InfoInhibitor (on while any info-level alert is, to mute it). Neither is a problem.
+    $firing = @($alerts | Where-Object { $_.state -eq 'firing' -and $_.labels.severity -ne 'none' })
     $pending = @($alerts | Where-Object { $_.state -eq 'pending' })
     if ($firing.Count) {
         $list = ($firing | ForEach-Object { "$($_.labels.alertname)$(if ($_.labels.service) { "[$($_.labels.service)]" })" } | Select-Object -Unique) -join ', '
         Add-Result 'Prometheus' 'WARN' "alerts firing: $list (start the demo once they have resolved)"
     } elseif ($pending.Count) {
         Add-Result 'Prometheus' 'WARN' "no alerts firing, but pending: $(($pending.labels.alertname | Select-Object -Unique) -join ', ')"
-    } else { Add-Result 'Prometheus' 'PASS' 'only Watchdog firing (the always-on heartbeat)' }
+    } else { Add-Result 'Prometheus' 'PASS' 'no alerts firing (apart from the Watchdog heartbeat)' }
 }
 
 # 7. Alertmanager: up, and no notification (Discord, incident webhook) failed in the last hour.
@@ -223,7 +225,11 @@ Invoke-Check 'Loki' {
     $q = [uri]::EscapeDataString('sum by (app) (count_over_time({namespace="incidentlens"}[10m]))')
     $r = (Get-ServiceApi 'monitoring' 'loki' 3100 "/loki/api/v1/query?query=$q").data.result
     $counts = @{}
-    foreach ($x in $r) { $counts[$x.metric.app] = [int]$x.value[1] }
+    foreach ($x in $r) {
+        # Lines from pods without an app label (e.g. a Job) are counted under their own name.
+        $app = if ($x.metric.app) { $x.metric.app } else { '(no app label)' }
+        $counts[$app] = [int]$x.value[1]
+    }
     $missing = @($BusyServices | Where-Object { -not $counts[$_] })
     $summary = ($counts.Keys | Sort-Object | ForEach-Object { "$_=$($counts[$_])" }) -join ', '
     if ($missing.Count) { Add-Result 'Loki' 'WARN' "no logs in 10 min from: $($missing -join ', ') (is the traffic app running?). Seen: $summary" }
