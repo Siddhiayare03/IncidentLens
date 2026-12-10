@@ -560,10 +560,41 @@ now unrolls it. Checked with `-List` (nothing waiting) and `-List -All` (#2 and 
   an extra or wildcard Argo CD permission, a default Argo CD role, and an account that can log in.
 - **Tests:** remediator 59 passed; incident-manager 3 new tests for withdrawing approvals.
 
-**After the merge** (pending: they need the new Role and your Argo CD token):
-- `test-admission-policy.ps1` as the real ServiceAccount;
-- live Argo CD token tests;
-- the emergency stop.
+**After the merge** (deploy `83103dc`, remediator 0.2.0, incident-manager 0.11.0):
+- **Deploy:** all 10 apps Synced/Healthy in 28 s. The Argo CD controller had 0 restarts and
+  peaked at 312 MiB of its 768 MiB limit.
+- **RBAC** (`kubectl auth can-i` as the real ServiceAccount):
+  - yes: `get` and `patch` on deployment/orders, payments and inventory; `list pods`;
+    `get applications/orders`;
+  - no: `patch` on incident-manager and investigator; `update`, `delete` and `create`
+    on Deployments; `deployments/scale`; `delete pods`; `pods/exec`; Secrets in incidentlens and
+    argocd; `patch applications/orders`; Deployments in monitoring.
+- **Admission policy:** `test-admission-policy.ps1` as the real ServiceAccount passed
+  **20/20**. The 3 restarts were accepted. The 12 changes to allowed Deployments were denied by
+  the policy, and the other 5 (another Deployment or namespace, `scale`, delete, create) by RBAC.
+- **Argo CD token:** the Secret turned out to hold the setup helper's own text, not a token.
+  Copying the doc's code block had replaced the token on the clipboard, and the helper only
+  checked the length; `/actions` still said `argocd_account_configured: true`. Nothing used it,
+  because in dry-run the remediator never contacts Argo CD, and a send error would only have
+  reported the exception's type name. Fixed in remediator 0.2.1: a token that is not a JWT is
+  ignored with a warning that never contains the value, `/actions` and the preflight show
+  `argocd_token_rejected`, and the helper is now defined before the token is copied.
+  The live token tests are pending until the Secret holds a real token.
+- **Emergency stop**, with test incident `993b65c1` (manual, inventory, sev4) and proposal #3,
+  `restart_deployment` on inventory:
+  1. `-EmergencyStop`: the remediator went to 0 pods, auto-sync was turned off on
+     `incidentlens-root` and `remediator`, and "No approved remediation is waiting" was shown.
+  2. #3 was approved by a person at 17:41:34 and stayed **`approved`**, with no claim in its
+     audit trail, for 8 minutes. That is more than 30 cycles of 15 s. Throughout, no
+     remediator pod appeared, Argo CD didn't bring it back, and inventory kept generation 44 and
+     the same pod.
+  3. `-ResumeRemediator` **refused** while #3 was waiting ("1 approved remediation(s) would run
+     as soon as the remediator is back") and changed nothing.
+  4. #3 was withdrawn with `-Reject`. Its audit trail shows proposed → approved → rejected
+     ("approval withdrawn by Siddhi"), never claimed.
+  5. `-ResumeRemediator`: Argo CD restored the remediator from Git (1/1 ready, dry-run). #3 stayed
+     `rejected`, and inventory was still at generation 44 with the same pod.
+  6. The test incident was resolved and excluded from statistics (`STATS_EXCLUSIONS`).
 
 ## C4b: switching on execution
 

@@ -29,7 +29,9 @@ env:
       "f742b83c-a062-41d9-83c1-9b211503c234": {"scope": "timing",
         "reason": "DB-down drill 2026-12-07: the outage lasted about 8 min, but a slow-burn alert reopened it and its resolve was lost while the PC was off; resolved by hand 22 h later"},
       "2ee07587-3ed1-47df-8160-348134d99dd3": {"scope": "all",
-        "reason": "Test incident for the C4a remediation dry-run verification (2026-12-10, docs/remediation.md), not a real problem"}
+        "reason": "Test incident for the C4a remediation dry-run verification (2026-12-10, docs/remediation.md), not a real problem"},
+      "993b65c1-4438-4ace-b429-55f0ba62b6b3": {"scope": "all",
+        "reason": "Test incident for the C4b-1 emergency-stop verification (2026-12-10, docs/remediation.md), not a real problem"}
     }
 
 # Secrets, from hand-made Secrets (never in Git):
