@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     "Deployed" means, for the target commit (default: the newest commit on GitHub's main):
-      1. all 9 Argo CD apps report that commit as their revision, and are Synced and Healthy;
+      1. all 10 Argo CD apps report that commit as their revision, and are Synced and Healthy;
       2. each service Deployment runs the image tag that deploy/helm/values/<service>.yaml has at
          that commit, and its rollout has finished (all replicas updated and ready).
     Checking the image as well matters: an app can show Synced/Healthy for a moment while the
@@ -43,8 +43,8 @@ $ErrorActionPreference = 'Stop'
 $Context = 'kind-incidentlens'
 $Repo = (Resolve-Path "$PSScriptRoot/../..").Path
 $Apps = @('incidentlens-root', 'orders', 'payments', 'inventory', 'incident-manager',
-          'investigator', 'postgres', 'traffic', 'incidentlens-monitoring')
-$Services = @('orders', 'payments', 'inventory', 'incident-manager', 'investigator')
+          'investigator', 'remediator', 'postgres', 'traffic', 'incidentlens-monitoring')
+$Services = @('orders', 'payments', 'inventory', 'incident-manager', 'investigator', 'remediator')
 $PollSeconds = 15
 
 function Get-Kube {
@@ -116,7 +116,7 @@ while ($true) {
 
     $elapsed = [int]((Get-Date) - $start).TotalSeconds
     if ($lagging.Count -eq 0) {
-        Write-Host ("[{0,4}s] DEPLOYED: all 9 apps Synced/Healthy at {1}; all 5 services run their Git image." -f $elapsed, $short) -ForegroundColor Green
+        Write-Host ("[{0,4}s] DEPLOYED: all {2} apps Synced/Healthy at {1}; all {3} services run their Git image." -f $elapsed, $short, $Apps.Count, $Services.Count) -ForegroundColor Green
         exit 0
     }
     Write-Host ("[{0,4}s] waiting for: {1}" -f $elapsed, ($lagging -join ', '))
