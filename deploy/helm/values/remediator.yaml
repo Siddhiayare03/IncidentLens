@@ -6,7 +6,7 @@
 # execution (REMEDIATION_MODE and `patch` on exactly these objects) after a separate review.
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-remediator
-  tag: "sha-8e2d04d"
+  tag: "sha-4b1fbf8"
 port: 8006
 
 env:
