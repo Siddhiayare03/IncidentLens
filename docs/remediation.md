@@ -396,8 +396,12 @@ What `sync` also allows in Argo CD, and why it is acceptable (checked in C4b-1, 
 [Verified](#verified-c4b-1-2026-12-10)):
 - **Rollback** to an earlier deployed version uses the `sync` permission too. Argo CD refuses
   a rollback while auto-sync is on, which it is for all three apps (only a drill pauses it).
-- A sync request can name a **Git revision**. The remediator always sends `main` (code, tested).
-  What Argo CD does with another revision is recorded in [Verified](#verified-c4b-1-2026-12-10).
+- A sync request can name a **Git revision**, and Argo CD accepts another one (tested with a
+  dry run). The remediator always sends `main` (code, tested), so this matters only for a
+  stolen token while the account is enabled. With auto-sync and self-heal on, Argo CD should
+  return the app to `main` at its next check (not tested: that would deploy an old version).
+  Argo CD can require the `override` permission for this
+  (`application.sync.requireOverridePrivilegeForRevisionSync`); not set yet.
 - These would need a stolen token *and* an enabled account; the account is disabled except
   during an approved live test.
 
