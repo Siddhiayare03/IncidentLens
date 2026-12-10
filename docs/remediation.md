@@ -250,25 +250,38 @@ create. Do it in the Argo CD UI, then store the token in a Secret without displa
 
 1. Open the UI (`kubectl --context kind-incidentlens -n argocd port-forward svc/argocd-server 8080:80`,
    then http://localhost:8080) and log in as admin.
-2. **Settings → Accounts → remediator → Tokens → Generate New**. Set **Expires In** (for example
-   `14d`, so a forgotten token stops working by itself), and click **Generate**. Copy the token
-   with the copy button; don't paste it anywhere else.
-3. In PowerShell (it reads the clipboard, creates the Secret, then clears the clipboard):
+2. **First** paste this function into PowerShell and press Enter. It only defines the
+   command; nothing happens yet. (Copying this block uses the clipboard, so do it *before*
+   copying the token: in C4b-1 the block itself ended up in the Secret this way.)
 
 ```powershell
 function New-ArgoCdTokenSecret {
     $token = (Get-Clipboard -Raw).Trim()
-    if ($token.Length -lt 100) { throw 'The clipboard does not hold an Argo CD token: copy it again.' }
+    # An Argo CD token is a JWT: three base64url parts joined by dots, nothing else.
+    if ($token -notmatch '^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$') {
+        Remove-Variable token
+        throw 'The clipboard does not hold an Argo CD token (eyJ...): copy it again, then rerun.'
+    }
+    kubectl --context kind-incidentlens -n incidentlens delete secret remediator-argocd-token --ignore-not-found
     kubectl --context kind-incidentlens -n incidentlens create secret generic remediator-argocd-token --from-literal=token=$token
     Set-Clipboard -Value ' '
     Remove-Variable token
+    kubectl --context kind-incidentlens -n incidentlens rollout restart deployment remediator
 }
-New-ArgoCdTokenSecret
-kubectl --context kind-incidentlens -n incidentlens rollout restart deployment remediator
 ```
 
+3. **Settings → Accounts → remediator → Tokens → Generate New**. Set **Expires In** (for example
+   `14d`, so a forgotten token stops working by itself), and click **Generate**. Copy the token
+   with the copy button; don't paste it anywhere else.
+4. Back in PowerShell, type `New-ArgoCdTokenSecret` and press Enter. It reads the clipboard,
+   checks that it holds a token, replaces the Secret, clears the clipboard and restarts the
+   remediator.
+
 Expected: `secret/remediator-argocd-token created` and `deployment.apps/remediator restarted`.
-`GET /actions` on the remediator then shows `"argocd_account_configured": true` (never the token).
+`GET /actions` on the remediator then shows `"argocd_account_configured": true` and
+`"argocd_token_rejected": false` (never the token). If the Secret holds anything that is not a
+JWT, the remediator ignores it, logs `ARGOCD_TOKEN is not an Argo CD token` (without the value)
+and `/actions` shows `"argocd_token_rejected": true`; the preflight reports it too.
 
 - **Optional:** without it, `sync_app` is refused in execute mode (pre-check `argocd_account`);
   restarts and dry runs don't need it.
@@ -547,10 +560,41 @@ now unrolls it. Checked with `-List` (nothing waiting) and `-List -All` (#2 and 
   an extra or wildcard Argo CD permission, a default Argo CD role, and an account that can log in.
 - **Tests:** remediator 59 passed; incident-manager 3 new tests for withdrawing approvals.
 
-**After the merge** (pending: they need the new Role and your Argo CD token):
-- `test-admission-policy.ps1` as the real ServiceAccount;
-- live Argo CD token tests;
-- the emergency stop.
+**After the merge** (deploy `83103dc`, remediator 0.2.0, incident-manager 0.11.0):
+- **Deploy:** all 10 apps Synced/Healthy in 28 s. The Argo CD controller had 0 restarts and
+  peaked at 312 MiB of its 768 MiB limit.
+- **RBAC** (`kubectl auth can-i` as the real ServiceAccount):
+  - yes: `get` and `patch` on deployment/orders, payments and inventory; `list pods`;
+    `get applications/orders`;
+  - no: `patch` on incident-manager and investigator; `update`, `delete` and `create`
+    on Deployments; `deployments/scale`; `delete pods`; `pods/exec`; Secrets in incidentlens and
+    argocd; `patch applications/orders`; Deployments in monitoring.
+- **Admission policy:** `test-admission-policy.ps1` as the real ServiceAccount passed
+  **20/20**. The 3 restarts were accepted. The 12 changes to allowed Deployments were denied by
+  the policy, and the other 5 (another Deployment or namespace, `scale`, delete, create) by RBAC.
+- **Argo CD token:** the Secret turned out to hold the setup helper's own text, not a token.
+  Copying the doc's code block had replaced the token on the clipboard, and the helper only
+  checked the length; `/actions` still said `argocd_account_configured: true`. Nothing used it,
+  because in dry-run the remediator never contacts Argo CD, and a send error would only have
+  reported the exception's type name. Fixed in remediator 0.2.1: a token that is not a JWT is
+  ignored with a warning that never contains the value, `/actions` and the preflight show
+  `argocd_token_rejected`, and the helper is now defined before the token is copied.
+  The live token tests are pending until the Secret holds a real token.
+- **Emergency stop**, with test incident `993b65c1` (manual, inventory, sev4) and proposal #3,
+  `restart_deployment` on inventory:
+  1. `-EmergencyStop`: the remediator went to 0 pods, auto-sync was turned off on
+     `incidentlens-root` and `remediator`, and "No approved remediation is waiting" was shown.
+  2. #3 was approved by a person at 17:41:34 and stayed **`approved`**, with no claim in its
+     audit trail, for 8 minutes. That is more than 30 cycles of 15 s. Throughout, no
+     remediator pod appeared, Argo CD didn't bring it back, and inventory kept generation 44 and
+     the same pod.
+  3. `-ResumeRemediator` **refused** while #3 was waiting ("1 approved remediation(s) would run
+     as soon as the remediator is back") and changed nothing.
+  4. #3 was withdrawn with `-Reject`. Its audit trail shows proposed → approved → rejected
+     ("approval withdrawn by Siddhi"), never claimed.
+  5. `-ResumeRemediator`: Argo CD restored the remediator from Git (1/1 ready, dry-run). #3 stayed
+     `rejected`, and inventory was still at generation 44 with the same pod.
+  6. The test incident was resolved and excluded from statistics (`STATS_EXCLUSIONS`).
 
 ## C4b: switching on execution
 

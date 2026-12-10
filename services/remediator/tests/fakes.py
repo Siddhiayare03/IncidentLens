@@ -16,7 +16,7 @@ NOW = datetime.now(timezone.utc)
 INCIDENT_ID = "7d508c4c-d904-4cc5-a39e-2aef44c1ef73"
 TOKEN = "test-remediator-token-0123456789"
 DISCORD = "https://discord.com/api/webhooks/123/secret-part"
-ARGO_TOKEN = "test-argocd-token-0123456789-abcdef"
+ARGO_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJyZW1lZGlhdG9yOmFwaUtleSJ9.test-signature_0123"  # JWT-shaped, fake
 
 
 def iso(dt: datetime) -> str:
