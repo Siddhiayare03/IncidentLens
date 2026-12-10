@@ -10,7 +10,8 @@ Checks, in the files in Git:
      targets the remediator's ServiceAccount and denies (not just warns).
   4. The Argo CD account `remediator` (deploy/argocd/argocd-values.yaml): API key only,
      disabled in Git (enabled only by hand during an approved live test), and ONLY `get` and
-     `sync` on incidentlens/orders, payments and inventory; nothing else for anyone new.
+     `sync` on incidentlens/orders, payments and inventory; nothing else for anyone new. A sync
+     to another Git revision needs `override` (requireOverridePrivilegeForRevisionSync).
   5. No token value is written into any values file's plain `env`.
 
 Run:   python scripts/ci/check-remediation-rbac.py [repo root]
@@ -113,6 +114,10 @@ def check_argocd(root: Path) -> None:
     if str(accounts.get("accounts.remediator.enabled")).lower() != "false":
         fail('Argo CD: accounts.remediator.enabled must be "false" in Git '
              "(enabled only by hand during an approved live test)")
+    cm = configs.get("cm") or {}
+    if str(cm.get("application.sync.requireOverridePrivilegeForRevisionSync")).lower() != "true":
+        fail('Argo CD: application.sync.requireOverridePrivilegeForRevisionSync must be "true" '
+             "(a sync to another Git revision needs the override permission)")
     extra = set(accounts) - {"accounts.remediator", "accounts.remediator.enabled"}
     if extra:
         fail(f"Argo CD: unreviewed accounts {sorted(extra)}")
