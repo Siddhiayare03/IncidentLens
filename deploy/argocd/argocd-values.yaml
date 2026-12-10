@@ -31,7 +31,9 @@ notifications:
 controller:            # compares Git with the cluster and applies changes
   resources:
     requests: {cpu: 50m, memory: 128Mi}
-    limits: {memory: 512Mi}
+    # 768Mi since 2026-12-10 (was 512Mi): a hard refresh of all 10 apps at once peaked above
+    # 512Mi and the controller was OOMKilled mid-sync; normal peaks are ~340Mi (docs/gitops.md).
+    limits: {memory: 768Mi}
 repoServer:            # downloads the repository and renders the Helm charts
   resources:
     requests: {cpu: 20m, memory: 64Mi}
