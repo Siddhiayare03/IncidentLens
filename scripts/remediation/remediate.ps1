@@ -71,9 +71,15 @@ function Invoke-Api([string]$Method, [string]$Path, [object]$Body, [switch]$With
         $request.Body = ($Body | ConvertTo-Json -Depth 5)
         $request.ContentType = 'application/json'
     }
-    if ($WithToken) { $request.Authentication = 'Bearer'; $request.Token = Get-ApprovalToken }
+    if ($WithToken) {
+        # http://localhost is the kubectl port-forward: the hop to the cluster runs inside kubectl's
+        # encrypted connection to the API server, so plain HTTP here never leaves this PC.
+        $request.Authentication = 'Bearer'; $request.Token = Get-ApprovalToken
+        $request.AllowUnencryptedAuthentication = $true
+    }
     try { return Invoke-RestMethod @request }
     catch {
+        if (-not $_.Exception.Response) { throw "Request to $Path failed: $($_.Exception.Message)" }
         $detail = $_.ErrorDetails.Message
         try { $detail = ($detail | ConvertFrom-Json).detail } catch { }
         $code = $_.Exception.Response.StatusCode.value__
@@ -104,7 +110,8 @@ try {
     switch ($PSCmdlet.ParameterSetName) {
         'List' {
             $query = if ($All) { '?limit=50' } else { '?status=proposed&status=approved&status=running' }
-            $items = @(Invoke-Api GET "/remediations$query")
+            # Invoke-RestMethod returns a JSON array as ONE object: unroll it into its items.
+            $items = @(Invoke-Api GET "/remediations$query" | ForEach-Object { $_ })
             if (-not $items.Count) {
                 Write-Host $(if ($All) { 'No remediations yet.' } else { 'Nothing waiting (use -All for the history).' })
             }
