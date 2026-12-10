@@ -81,6 +81,12 @@ Examples:
   gets no permissions unless a line grants them. (Applied first as revision 3 from a branch that didn't yet have the
   768Mi change, which put the limit back to 512Mi. Revision 4 applied both. The lesson: always
   compare the live values with the file first, as described above.)
+- Revision 5 (C4b-1 fix) added `get` next to `sync` on the same three apps (Argo CD checks `get`
+  before `sync`), and `accounts.remediator.enabled: "false"`: the account is disabled except
+  during an approved live test (`scripts/remediation/argocd-account.ps1`,
+  [remediation.md](remediation.md#the-argo-cd-account-disabled-by-default)). Before it, the live
+  values matched `main` exactly, and the render differed only in `argocd-cm`, `argocd-rbac-cm`
+  and the config checksum that restarts argocd-server, repo-server and the controller.
 
 ### 2. Bootstrap: the project and the root app
 

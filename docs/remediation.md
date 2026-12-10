@@ -110,7 +110,8 @@ Rules that the code enforces (not just conventions):
      request that would have been sent.
    - C4b-2 (execute): one request, then a recovery check for up to 5 minutes. The result is
      `succeeded` or `failed`. A restart is a PATCH to the Kubernetes API; a sync is a call to the
-     Argo CD API, as the sync-only Argo CD account ([Permissions](#permissions)).
+     Argo CD API, as the Argo CD account `remediator` ([Permissions](#permissions)), which is
+     disabled except during an approved live test.
 7. **Report** to incident-manager (it adds the audit row and the incident timeline event) and to Discord.
 
 ## What it may do: the allowlist
@@ -244,8 +245,10 @@ kubectl --context kind-incidentlens -n incidentlens rollout restart deployment i
 ### The Argo CD token (C4b, for `sync_app`)
 
 The remediator syncs apps as the Argo CD account `remediator`
-(`deploy/argocd/argocd-values.yaml`). That account can only **sync** orders, payments and
-inventory, and can't log in to the UI. It needs an API token, which only an Argo CD admin can
+(`deploy/argocd/argocd-values.yaml`). That account can only **read and sync** orders, payments
+and inventory, can't log in to the UI, and is **disabled** except during an approved live test
+([The Argo CD account: disabled by default](#the-argo-cd-account-disabled-by-default)).
+The token can be created while the account is disabled; it only works while it is enabled. It needs an API token, which only an Argo CD admin can
 create. Do it in the Argo CD UI, then store the token in a Secret without displaying it:
 
 1. Open the UI (`kubectl --context kind-incidentlens -n argocd port-forward svc/argocd-server 8080:80`,
@@ -286,7 +289,10 @@ and `/actions` shows `"argocd_token_rejected": true`; the preflight reports it t
 - **Optional:** without it, `sync_app` is refused in execute mode (pre-check `argocd_account`);
   restarts and dry runs don't need it.
 - **Revoke:** Settings → Accounts → remediator → delete the token. From that moment Argo CD
-  rejects it (401), whatever the remediator does.
+  rejects it (401), whatever the remediator does. Disabling the account
+  (`argocd-account.ps1 -Disable`) rejects *all* its tokens at once.
+- **Never print a token**, not even part of it: Argo CD's answer to "create token" contains the
+  new token. Tests print status codes only.
 
 The preflight (`scripts/demo/preflight.ps1`) checks that the remediator is healthy and in
 dry-run and that the admission policy exists, and warns if a Secret is missing.
@@ -367,7 +373,7 @@ code, were wrong.
 | Action | Guard 1: who may send it | Guard 2: what it may contain |
 |---|---|---|
 | `restart_deployment` | Kubernetes Role: `patch` on the Deployments `orders`, `payments`, `inventory` only (`resourceNames`) | **Admission policy** `incidentlens-remediator-restart-only`: the API server rejects every change by the remediator's ServiceAccount except the pod template's `restartedAt` annotation |
-| `sync_app` | Argo CD account `remediator`: `sync` on `incidentlens/orders`, `payments`, `inventory` only | Argo CD's sync only applies what Git says; the account can't change an app's source, settings or anything else. The Kubernetes Role on Applications stays `get` |
+| `sync_app` | Argo CD account `remediator`: `get` and `sync` on `incidentlens/orders`, `payments`, `inventory` only, and **disabled** outside approved live tests | Argo CD's sync applies the app's Git source; the account can't change an app's source, settings or anything else. The Kubernetes Role on Applications stays `get` |
 
 The complete set of the remediator's permissions:
 
@@ -376,11 +382,46 @@ The complete set of the remediator's permissions:
 | Kubernetes, `incidentlens` | `apps/deployments` | orders, payments, inventory | `get`, `patch` (narrowed by the policy) |
 | Kubernetes, `incidentlens` | `pods` | (all: names are random) | `list` |
 | Kubernetes, `argocd` | `argoproj.io/applications` | orders, payments, inventory | `get` |
-| Argo CD | `applications` | incidentlens/orders, payments, inventory | `sync` |
+| Argo CD | `applications` | incidentlens/orders, payments, inventory | `get`, `sync` (account disabled by default) |
 
 Nothing else: no Secrets, exec, create, delete, scale, no other Deployment or app, no
 cluster-wide access. `scripts/ci/check-remediation-rbac.py` checks all of this (and that the
 investigator stays read-only) on every pull request ([ci-cd.md](ci-cd.md)).
+
+Why `get` as well as `sync`: Argo CD (v3.6) checks `get` on an app before it checks `sync`.
+With `sync` alone, every sync was refused (found in the C4b-1 live test). `get` reveals nothing
+new: the remediator's Kubernetes Role can already read these three Applications.
+
+What `sync` also allows in Argo CD, and why it is acceptable (checked in C4b-1, see
+[Verified](#verified-c4b-1-2026-12-10)):
+- **Rollback** to an earlier deployed version uses the `sync` permission too. Argo CD refuses
+  a rollback while auto-sync is on, which it is for all three apps (only a drill pauses it).
+- A sync request can name a **Git revision**. The remediator always sends `main` (code, tested).
+  What Argo CD does with another revision is recorded in [Verified](#verified-c4b-1-2026-12-10).
+- These would need a stolen token *and* an enabled account; the account is disabled except
+  during an approved live test.
+
+### The Argo CD account: disabled by default
+
+Argo CD always lets an account create API tokens **for itself**; no RBAC line can prevent it.
+So a stolen token could make a new token with no expiry, and deleting the original token
+wouldn't stop it. The answer is to keep the account **disabled**: Argo CD then rejects every
+token of the account, including the ones it made itself.
+
+- In Git: `accounts.remediator.enabled: "false"` (`deploy/argocd/argocd-values.yaml`). CI fails
+  if it is anything else. The preflight reports **FAIL** while the account is enabled.
+- For an approved live test, enable it only around the test. `-During` disables it again
+  afterwards in every case (success, error, Ctrl+C):
+
+```powershell
+./scripts/remediation/argocd-account.ps1 -Status
+./scripts/remediation/argocd-account.ps1 -During { <the approved test> }
+./scripts/remediation/argocd-account.ps1 -Disable      # by hand, e.g. after a closed window
+```
+
+- `remediate.ps1 -EmergencyStop` also disables it; `-ResumeRemediator` doesn't re-enable it.
+- Enable and disable change one key of the ConfigMap `argocd-cm` by hand. The next
+  `helm upgrade` of Argo CD puts back the value from Git (`"false"`).
 
 ### The admission policy
 
@@ -427,7 +468,8 @@ If the remediator does something unexpected, or you just want it to stop:
 1. It pauses Argo CD for `incidentlens-root` and `remediator`. This comes first, because
    self-heal would otherwise scale the remediator back up within seconds.
 2. It scales the remediator to **0 pods** and waits until the pod is gone. With no process,
-   nothing can be claimed or executed.
+   nothing can be claimed or executed. It also **disables the Argo CD account**, so every
+   remediator token is rejected.
 3. It lists approved remediations that haven't started. Withdraw each one with
    `-Reject <id> -Approver <name>`, so it can't run after a resume (rejecting also works on an
    approved remediation until the remediator claims it).
@@ -436,7 +478,8 @@ A remediation that is already `running` may still finish its single request, bec
 nothing to roll back halfway. Its result then shows up as usual.
 
 Extra layers, if needed:
-- Delete the Argo CD token (Settings → Accounts → remediator), so no sync is possible.
+- Delete the Argo CD token (Settings → Accounts → remediator). (The account is already
+  disabled by the stop.)
 - Delete the Secret `remediator-token` and restart incident-manager. Claims are then refused (503).
 
 Resume:
@@ -447,7 +490,8 @@ Resume:
 
 It refuses while an approved remediation is still waiting (use `-Force` to override). It
 re-applies the root app, and Argo CD restores the remediator from Git within about a minute.
-This also resumes any app that was paused for a drill.
+This also resumes any app that was paused for a drill. It does **not** enable the Argo CD
+account again.
 
 ## Security
 
@@ -599,7 +643,8 @@ now unrolls it. Checked with `-List` (nothing waiting) and `-List -All` (#2 and 
 ## C4b: switching on execution
 
 Approved decisions (2026-12-10):
-- `sync_app` goes through a dedicated Argo CD account with sync-only permissions.
+- `sync_app` goes through a dedicated Argo CD account with `get` + `sync` on the three apps
+  only (`get` added after the C4b-1 live test), **disabled** except during approved live tests.
 - `restart_deployment` is guarded by an admission policy.
 - After the two live tests, the remediator goes **back to `dry-run`**: real execution doesn't
   stay switched on.
@@ -626,7 +671,8 @@ Approved decisions (2026-12-10):
 | `refused`: `target_cooldown` | Another action on this target < 10 min ago | Wait, and find out why the first one didn't help |
 | No automatic proposal | The RCA's cause has no known fix, the RCA is > 2 h old, the incident ended, or `AUTO_PROPOSE` is off | Propose manually, if it makes sense |
 | `refused`: `argocd_account` | Execute mode, but no Argo CD token | [The Argo CD token](#the-argo-cd-token-c4b-for-sync_app) |
-| `failed`: Argo CD API `HTTP 401` | Token expired, revoked, or the account was removed | Create a new token and Secret, restart the remediator |
+| `failed`: Argo CD API `HTTP 401` | The account is disabled (the normal state), or the token expired or was revoked | Outside an approved live test this is expected. Otherwise `argocd-account.ps1 -Status`; a new token: [The Argo CD token](#the-argo-cd-token-c4b-for-sync_app) |
+| Preflight: `Argo CD account remediator is ENABLED` | Left enabled after a live test | `argocd-account.ps1 -Disable` |
 | `failed`: Argo CD API `HTTP 403` | The account may not sync that app (only orders, payments, inventory) | Expected for anything else; check `policy.csv` in `argocd-values.yaml` |
 | `failed`: Kubernetes API `HTTP 403` / `denied request` | The Role or the admission policy refused the request | Expected for anything except the restart annotation; `test-admission-policy.ps1` |
 | Preflight: `admission policy ... is missing` | The cluster was rebuilt, or the policy was deleted | `kubectl ... apply -f deploy/policies/remediator-restart-only.yaml` |

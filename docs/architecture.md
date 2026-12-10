@@ -213,7 +213,7 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
   incident-manager, claims it atomically, and checks again *at that moment* that the action is still safe.
 - **Allowlist, not commands.** Two actions on three targets, mapped to fixed API requests. RBAC
   pins every rule to those objects by name, and each write has a second guard: an admission
-  policy (restart annotation only) and a sync-only Argo CD account. `REMEDIATION_MODE` stays
+  policy (restart annotation only) and an Argo CD account limited to get + sync on three apps, disabled by default. `REMEDIATION_MODE` stays
   `dry-run` until execution is approved.
   See [remediation.md](remediation.md).
 

@@ -310,9 +310,13 @@ Invoke-Check 'remediator' {
     elseif ($mode -ne 'dry-run') { Add-Result 'remediator' 'FAIL' "REMEDIATION_MODE=$mode - execution is not approved (C4b-2); go back to dry-run" }
     else { Add-Result 'remediator' 'PASS' "v$($h.version), REMEDIATION_MODE=dry-run (approved fixes are checked and reported, never applied)" }
     # The Argo CD token: only whether it is loaded or was rejected (the value is never read here).
+    # The Argo CD account: disabled except during an approved live test (a ConfigMap, no secrets).
+    $enabled = & kubectl --context $Context -n argocd get configmap argocd-cm -o 'jsonpath={.data.accounts\.remediator\.enabled}' 2>&1
+    if ("$enabled".Trim() -ne 'false') { Add-Result 'remediator' 'FAIL' "Argo CD account remediator is ENABLED: disable it now with scripts/remediation/argocd-account.ps1 -Disable" }
+    else { Add-Result 'remediator' 'PASS' 'Argo CD account remediator disabled (its tokens are rejected until an approved live test)' }
     $a = Get-ServiceApi 'incidentlens' 'remediator' 8006 '/actions'
     if ($a.argocd_token_rejected) { Add-Result 'remediator' 'WARN' "the Secret remediator-argocd-token does not hold an Argo CD token (ignored): recreate it (docs/remediation.md, 'The Argo CD token')" }
-    elseif ($a.argocd_account_configured) { Add-Result 'remediator' 'PASS' 'Argo CD token loaded (sync-only account remediator)' }
+    elseif ($a.argocd_account_configured) { Add-Result 'remediator' 'PASS' 'Argo CD token loaded (account remediator: get + sync on orders, payments, inventory)' }
 }
 
 # 14. Secrets: they exist (names only - values are never read or printed).
