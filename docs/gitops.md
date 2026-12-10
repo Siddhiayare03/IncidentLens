@@ -68,6 +68,13 @@ kubectl --context kind-incidentlens -n argocd get pods
 
 Expected: 5 pods `Running` (`application-controller`, `applicationset-controller`, `redis`, `repo-server`, `server`) plus a `redis-secret-init` pod `Completed`. Argo CD uses about 350–450 MB.
 
+**Changing Argo CD's own settings** (it is the one thing not deployed from Git by itself): edit
+`deploy/argocd/argocd-values.yaml`, compare the render with `helm template` (same chart version)
+before and after, then run the same `helm upgrade` command. Check first that the live settings
+still match the file: `helm --kube-context kind-incidentlens -n argocd get values argocd`.
+Example: on 2026-12-10 the controller's memory limit went from 512Mi to 768Mi (revision 2).
+The render differed in that one line, so only the controller restarted, and all apps stayed Synced.
+
 ### 2. Bootstrap: the project and the root app
 
 ```powershell
@@ -272,6 +279,7 @@ Argo CD leaves it and still shows **Synced**. Found in the 4.6 chaos drills
 | `incidentlens-root` **OutOfSync**, one app listed OutOfSync under it | That app was changed by hand (e.g. resumed with `kubectl apply -f deploy/argocd/apps/...`) | `kubectl ... -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/sync-now.yaml` |
 | `git push` rejected (`fetch first`) | The bot pushed a deploy commit to `main` | `git pull --rebase`, then push again |
 | `application ... is not permitted in project` / `destination ... not permitted` | The app targets a namespace or repo outside the AppProject | Use an allowed namespace, or change `project.yaml` on purpose |
+| Deploy slow, Argo CD alerts (`KubePodCrashLooping` on `argocd-application-controller-0`) | The controller was OOMKilled during a big sync: `kubectl ... -n argocd get pod argocd-application-controller-0 -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}'` says `OOMKilled` | It restarts and finishes by itself. If it happens again, raise `controller.resources.limits.memory` (768Mi since 2026-12-10, after an OOM at 512Mi on a hard refresh of all 10 apps) |
 | UI login fails | Wrong password, or the initial secret was deleted after a change | Use the password you set; reset with `argocd account update-password` via the CLI |
 
 ## Measured
