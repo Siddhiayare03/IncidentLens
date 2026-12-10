@@ -372,6 +372,9 @@ automatically. It is now resolved and excluded from the statistics (`STATS_EXCLU
 a Bearer token to `http://` unless told otherwise, and the script then showed an empty error.
 It now allows that for the port-forward (which only reaches `localhost`, and from there runs
 inside kubectl's encrypted connection), and it prints the real error when there is no HTTP answer.
+Also, `-List` printed an empty list as one blank entry (and would have merged several
+entries into one): `Invoke-RestMethod` returns a JSON array as a single object, so the script
+now unrolls it. Checked with `-List` (nothing waiting) and `-List -All` (#2 and #1).
 
 ## C4b: switching on execution (not done)
 

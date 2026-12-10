@@ -110,7 +110,8 @@ try {
     switch ($PSCmdlet.ParameterSetName) {
         'List' {
             $query = if ($All) { '?limit=50' } else { '?status=proposed&status=approved&status=running' }
-            $items = @(Invoke-Api GET "/remediations$query")
+            # Invoke-RestMethod returns a JSON array as ONE object: unroll it into its items.
+            $items = @(Invoke-Api GET "/remediations$query" | ForEach-Object { $_ })
             if (-not $items.Count) {
                 Write-Host $(if ($All) { 'No remediations yet.' } else { 'Nothing waiting (use -All for the history).' })
             }
