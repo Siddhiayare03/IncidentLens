@@ -3,7 +3,7 @@
     claim (incident-manager, works once)
       -> pre-checks (app/checks.py)           any failed  -> report "refused", nothing changed
       -> REMEDIATION_MODE=dry-run             -> report "dry_run": the exact request it would send
-      -> the action (one PATCH, app/actions.py)  error    -> report "failed"
+      -> the action (ONE request, app/actions.py) error   -> report "failed"
       -> recovery check (up to VERIFY_TIMEOUT)    healthy -> "succeeded", else "failed"
 
 Never a second attempt and never an automatic rollback: after a sync, "rolling back" would
@@ -23,7 +23,8 @@ from typing import Any
 import httpx2 as httpx
 
 from app.actions import build_request
-from app.checks import common_checks, restart_checks, sync_checks, utc_now, verify_recovery
+from app.argocd import ArgoCD
+from app.checks import Check, common_checks, restart_checks, sync_checks, utc_now, verify_recovery
 from app.clients import Conflict, IncidentManager, Kube
 from app.config import Settings
 from app.metrics import RECOVERY, RUNS
@@ -34,11 +35,13 @@ logger = logging.getLogger(__name__)
 
 class Executor:
     def __init__(self, settings: Settings, im: IncidentManager, kube: Kube, notifier: DiscordNotifier,
+                 argocd: ArgoCD | None = None,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.settings = settings
         self.im = im
         self.kube = kube
+        self.argocd = argocd
         self.notifier = notifier
         self.sleep = sleep
         self.clock = clock
@@ -82,6 +85,12 @@ class Executor:
         if action == "sync_app":
             app = await self.kube.application(target)
             checks += sync_checks(app, target)
+            if self.settings.remediation_mode == "execute":
+                ready = self.argocd is not None and self.argocd.configured
+                checks.append(Check("argocd_account", ready,
+                                    "the Argo CD account token is configured" if ready else
+                                    "ARGOCD_TOKEN is not set: the remediator can't ask Argo CD to sync "
+                                    "(docs/remediation.md, 'Setup')"))
         else:
             deployment = await self.kube.deployment(target)
             pods = await self.kube.pods_of(deployment) if deployment else []
@@ -106,14 +115,23 @@ class Executor:
         if deployment is None:
             deployment = await self.kube.deployment(target)
         before = (deployment or {}).get("metadata", {}).get("generation")
+        api = "Argo CD API" if request.api == "argocd" else "Kubernetes API"
         try:
-            await self.kube.send(request)
+            if request.api == "argocd":
+                await self.argocd.send(request)
+            else:
+                await self.kube.send(request)
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code
-            hint = " (the Role does not allow it)" if code == 403 else ""
-            return "failed", f"the Kubernetes API refused the action: HTTP {code}{hint}", details
+            hint = ""
+            if code == 403:
+                hint = (" (the Argo CD account does not allow it)" if request.api == "argocd"
+                        else " (the Role or the admission policy does not allow it)")
+            elif code == 401 and request.api == "argocd":
+                hint = " (the Argo CD token is invalid or expired)"
+            return "failed", f"the {api} refused the action: HTTP {code}{hint}", details
         except httpx.HTTPError as exc:
-            return "failed", f"the Kubernetes API could not be reached ({type(exc).__name__})", details
+            return "failed", f"the {api} could not be reached ({type(exc).__name__})", details
 
         verification = await verify_recovery(
             self.kube, action, target, before_generation=before,

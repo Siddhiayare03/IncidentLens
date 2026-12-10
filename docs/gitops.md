@@ -72,8 +72,15 @@ Expected: 5 pods `Running` (`application-controller`, `applicationset-controller
 `deploy/argocd/argocd-values.yaml`, compare the render with `helm template` (same chart version)
 before and after, then run the same `helm upgrade` command. Check first that the live settings
 still match the file: `helm --kube-context kind-incidentlens -n argocd get values argocd`.
-Example: on 2026-12-10 the controller's memory limit went from 512Mi to 768Mi (revision 2).
-The render differed in that one line, so only the controller restarted, and all apps stayed Synced.
+Examples:
+- On 2026-12-10 the controller's memory limit went from 512Mi to 768Mi (revision 2). The render
+  differed in that one line, so only the controller restarted, and all apps stayed Synced.
+- Revision 3 (C4b-1) added the Argo CD account `remediator` (API key only) with permission to
+  sync incidentlens/orders, payments and inventory, and nothing else
+  ([remediation.md](remediation.md#permissions)). `policy.default` stays empty, so an account
+  gets no permissions unless a line grants them. (Applied first as revision 3 from a branch that didn't yet have the
+  768Mi change, which put the limit back to 512Mi. Revision 4 applied both. The lesson: always
+  compare the live values with the file first, as described above.)
 
 ### 2. Bootstrap: the project and the root app
 

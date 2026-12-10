@@ -22,6 +22,7 @@ from fastapi import FastAPI, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.actions import ALLOWLIST, SUGGESTIONS
+from app.argocd import ArgoCD
 from app.clients import IncidentManager, Kube, kube_client_options
 from app.config import Settings, get_settings
 from app.executor import Executor
@@ -45,8 +46,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     async with (
         httpx.AsyncClient(timeout=timeout) as http,
         httpx.AsyncClient(timeout=timeout, **kube_client_options(settings.kubernetes_api_url)) as kube,
+        httpx.AsyncClient(timeout=timeout, base_url=settings.argocd_url) as argocd,
     ):
-        loop = start_loop(settings, http, kube)
+        loop = start_loop(settings, http, kube, argocd)
         try:
             yield
         finally:
@@ -56,7 +58,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     await loop
 
 
-def start_loop(settings: Settings, http: httpx.AsyncClient, kube: httpx.AsyncClient) -> asyncio.Task | None:
+def start_loop(settings: Settings, http: httpx.AsyncClient, kube: httpx.AsyncClient,
+               argocd: httpx.AsyncClient | None = None) -> asyncio.Task | None:
     if settings.remediator_token is None:
         logger.error("Remediator loop NOT started: REMEDIATOR_TOKEN is not set (docs/remediation.md)")
         return None
@@ -66,7 +69,10 @@ def start_loop(settings: Settings, http: httpx.AsyncClient, kube: httpx.AsyncCli
         logger.warning("REMEDIATION_MODE=execute: approved remediations WILL change the cluster")
     im = IncidentManager(http, settings)
     notifier = DiscordNotifier(settings.discord_webhook_url, http)
-    executor = Executor(settings, im, Kube(kube, settings), notifier)
+    if settings.remediation_mode == "execute" and settings.argocd_token is None:
+        logger.warning("ARGOCD_TOKEN is not set: sync_app will be refused (restarts still work)")
+    argo = ArgoCD(argocd or http, settings)
+    executor = Executor(settings, im, Kube(kube, settings), notifier, argo)
     return asyncio.create_task(Remediator(settings, im, executor, notifier).run_forever(),
                                name="remediator")
 
@@ -97,6 +103,8 @@ def actions() -> dict:
     """What this remediator can do, when it suggests it, and whether it acts or only reports."""
     return {
         "mode": settings.remediation_mode,
+        # Whether the Argo CD account's token is set (never the token itself).
+        "argocd_account_configured": settings.argocd_token is not None,
         "allowlist": {action: sorted(targets) for action, targets in ALLOWLIST.items()},
         "suggestions": {cause: {"action": action, "why": why}
                         for cause, (action, why) in SUGGESTIONS.items()},

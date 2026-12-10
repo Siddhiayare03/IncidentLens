@@ -4,11 +4,12 @@ IncidentLens can now **propose** a fix for an incident, let **a person approve o
 and then have a separate service, the **remediator**, carry it out. Every step is recorded
 in an audit log that cannot be edited.
 
-> **Status: C4a, dry run only.** An approved remediation is claimed, pre-checked and reported
-> as `dry_run`, together with the exact request it *would* send. Nothing in the cluster
-> changes: the remediator's Kubernetes Role can only **read**, and CI refuses
-> `REMEDIATION_MODE: "execute"` and any write permission. Real execution is C4b. It needs
-> its own review and approval and is described in [C4b: switching on execution](#c4b-switching-on-execution-not-done).
+> **Status: C4b-1, still a dry run.** An approved remediation is claimed, pre-checked and
+> reported as `dry_run`, together with the exact request it *would* send. Nothing in the cluster
+> changes. The permissions for real execution now exist, each with a second, independent guard
+> ([Permissions](#permissions)), but `REMEDIATION_MODE` stays `dry-run`, and CI refuses
+> `execute`. Switching it on is C4b-2, which needs its own approval
+> ([C4b](#c4b-switching-on-execution)).
 
 ## Contents
 
@@ -23,9 +24,12 @@ in an audit log that cannot be edited.
 - [Using it: remediate.ps1](#using-it-remediateps1)
 - [API](#api)
 - [Metrics](#metrics)
+- [Permissions](#permissions)
+- [Emergency stop](#emergency-stop)
 - [Security](#security)
 - [Verified in the cluster (2026-12-10)](#verified-in-the-cluster-2026-12-10)
-- [C4b: switching on execution (not done)](#c4b-switching-on-execution-not-done)
+- [Verified (C4b-1, 2026-12-10)](#verified-c4b-1-2026-12-10)
+- [C4b: switching on execution](#c4b-switching-on-execution)
 - [Troubleshooting](#troubleshooting)
 
 ## Why remediation is built like this
@@ -67,7 +71,7 @@ Rules that the code enforces (not just conventions):
  │  1. auto-propose: new RCA with a known fix ─────────────┼──► POST /incidents/{id}/remediations
  │  2. approved ones: claim → pre-checks → act* → verify ──┼──► POST /remediations/{id}/claim, /result
  └───────────────┬─────────────────────────────────────────┘
-                 │ read (C4a) / one PATCH (C4b*)
+                 │ read / one request (C4b-2*)
                  ▼
    Kubernetes API (Deployments) · Argo CD Applications
 
@@ -104,22 +108,28 @@ Rules that the code enforces (not just conventions):
 6. **Act.**
    - C4a: no action is taken. The result is `dry_run`, and `outcome.request` holds the exact
      request that would have been sent.
-   - C4b: one PATCH request, then a recovery check for up to 5 minutes. The result is `succeeded`
-     or `failed`.
+   - C4b-2 (execute): one request, then a recovery check for up to 5 minutes. The result is
+     `succeeded` or `failed`. A restart is a PATCH to the Kubernetes API; a sync is a call to the
+     Argo CD API, as the sync-only Argo CD account ([Permissions](#permissions)).
 7. **Report** to incident-manager (it adds the audit row and the incident timeline event) and to Discord.
 
 ## What it may do: the allowlist
 
 | Action | What it changes | Proposed automatically for these RCA causes | Why it helps |
 |---|---|---|---|
-| `sync_app` | Asks Argo CD to sync the Application to Git `main` (it sets `operation` on the Application) | `bad_image`, `bad_config` | The live image or setting differs from Git; syncing restores the Git version |
+| `sync_app` | Asks Argo CD to sync the Application to Git `main`: `POST /api/v1/applications/<app>/sync` on the Argo CD API (`prune: false`), as the Argo CD account `remediator` | `bad_image`, `bad_config` | The live image or setting differs from Git; syncing restores the Git version |
 | `restart_deployment` | Sets the `kubectl.kubernetes.io/restartedAt` annotation on the Deployment's pod template: a rolling restart, the same thing `kubectl rollout restart` does | `dependency_unreachable` | Fresh pods open new connections once the dependency is back |
 
 Targets: **orders, payments, inventory**. Not incident-manager, investigator, the remediator,
 postgres or monitoring: a broken remediator must not be able to break the system that watches it.
 
-Each service runs one replica with the default RollingUpdate, so a restart starts the new pod
-before it stops the old one, and there is no downtime.
+**How disruptive is a restart?** Checked on inventory (2026-12-10): 1 replica, `RollingUpdate`
+with `maxSurge: 25%` (rounds **up** to 1 extra pod) and `maxUnavailable: 25%` (rounds **down**
+to 0). So Kubernetes starts the new pod, waits until its readiness probe (`GET /ready`, every
+5 s) passes, and only then stops the old one. There is no PodDisruptionBudget and no `preStop`
+delay: when the old pod gets SIGTERM, requests already routed to it can fail for a moment
+before the Service stops sending it traffic. So: **no outage, but possibly a few failed
+requests**. The live test in C4b-2 measures it (5xx during the restart) instead of assuming zero.
 
 **Why `sync_app` is often not the answer:** Argo CD's self-heal already undoes manual changes
 within seconds. A sync only matters when an app is **paused** (as in a drill) and OutOfSync.
@@ -231,8 +241,42 @@ kubectl --context kind-incidentlens -n incidentlens rollout restart deployment i
   for `remediator-token`).
 - Discord reuses the investigator's Secret `investigator-discord`. Without it, there are no messages.
 
+### The Argo CD token (C4b, for `sync_app`)
+
+The remediator syncs apps as the Argo CD account `remediator`
+(`deploy/argocd/argocd-values.yaml`). That account can only **sync** orders, payments and
+inventory, and can't log in to the UI. It needs an API token, which only an Argo CD admin can
+create. Do it in the Argo CD UI, then store the token in a Secret without displaying it:
+
+1. Open the UI (`kubectl --context kind-incidentlens -n argocd port-forward svc/argocd-server 8080:80`,
+   then http://localhost:8080) and log in as admin.
+2. **Settings → Accounts → remediator → Tokens → Generate New**. Set **Expires In** (for example
+   `14d`, so a forgotten token stops working by itself), and click **Generate**. Copy the token
+   with the copy button; don't paste it anywhere else.
+3. In PowerShell (it reads the clipboard, creates the Secret, then clears the clipboard):
+
+```powershell
+function New-ArgoCdTokenSecret {
+    $token = (Get-Clipboard -Raw).Trim()
+    if ($token.Length -lt 100) { throw 'The clipboard does not hold an Argo CD token: copy it again.' }
+    kubectl --context kind-incidentlens -n incidentlens create secret generic remediator-argocd-token --from-literal=token=$token
+    Set-Clipboard -Value ' '
+    Remove-Variable token
+}
+New-ArgoCdTokenSecret
+kubectl --context kind-incidentlens -n incidentlens rollout restart deployment remediator
+```
+
+Expected: `secret/remediator-argocd-token created` and `deployment.apps/remediator restarted`.
+`GET /actions` on the remediator then shows `"argocd_account_configured": true` (never the token).
+
+- **Optional:** without it, `sync_app` is refused in execute mode (pre-check `argocd_account`);
+  restarts and dry runs don't need it.
+- **Revoke:** Settings → Accounts → remediator → delete the token. From that moment Argo CD
+  rejects it (401), whatever the remediator does.
+
 The preflight (`scripts/demo/preflight.ps1`) checks that the remediator is healthy and in
-dry-run, and warns if either Secret is missing.
+dry-run and that the admission policy exists, and warns if a Secret is missing.
 
 ## Using it: remediate.ps1
 
@@ -301,19 +345,112 @@ The remediator also serves `GET /actions` (port 8006), which lists the allowlist
 | `remediator_last_round_timestamp_seconds` | – | When the loop last finished a round |
 | `remediator_discord_notifications_total` | `result` | Discord messages: sent, failed, disabled (no webhook) |
 
+## Permissions
+
+Since C4b-1 the remediator *could* change something, so each kind of change has two
+independent guards. Each would stop a mistake even if the other one, or the remediator's
+code, were wrong.
+
+| Action | Guard 1: who may send it | Guard 2: what it may contain |
+|---|---|---|
+| `restart_deployment` | Kubernetes Role: `patch` on the Deployments `orders`, `payments`, `inventory` only (`resourceNames`) | **Admission policy** `incidentlens-remediator-restart-only`: the API server rejects every change by the remediator's ServiceAccount except the pod template's `restartedAt` annotation |
+| `sync_app` | Argo CD account `remediator`: `sync` on `incidentlens/orders`, `payments`, `inventory` only | Argo CD's sync only applies what Git says; the account can't change an app's source, settings or anything else. The Kubernetes Role on Applications stays `get` |
+
+The complete set of the remediator's permissions:
+
+| Where | Resource | Names | Verbs |
+|---|---|---|---|
+| Kubernetes, `incidentlens` | `apps/deployments` | orders, payments, inventory | `get`, `patch` (narrowed by the policy) |
+| Kubernetes, `incidentlens` | `pods` | (all: names are random) | `list` |
+| Kubernetes, `argocd` | `argoproj.io/applications` | orders, payments, inventory | `get` |
+| Argo CD | `applications` | incidentlens/orders, payments, inventory | `sync` |
+
+Nothing else: no Secrets, exec, create, delete, scale, no other Deployment or app, no
+cluster-wide access. `scripts/ci/check-remediation-rbac.py` checks all of this (and that the
+investigator stays read-only) on every pull request ([ci-cd.md](ci-cd.md)).
+
+### The admission policy
+
+File: `deploy/policies/remediator-restart-only.yaml`. A `ValidatingAdmissionPolicy` (Kubernetes
+1.30+; the cluster runs 1.37) is a rule written in CEL that the API server itself evaluates,
+after RBAC, before anything is stored.
+
+- It applies only to requests from `system:serviceaccount:incidentlens:remediator`.
+- `failurePolicy: Fail`: if the policy can't be evaluated, the request is rejected.
+- The binding's action is `Deny`, not just a warning.
+
+It allows an UPDATE of the orders, payments or inventory Deployment in `incidentlens` only if
+everything stays the same except the pod template's `kubectl.kubernetes.io/restartedAt`
+annotation. That means the pod spec, replicas, selector, rollout settings, the template's labels,
+the other template annotations, and the Deployment's own labels and annotations. It denies
+every CREATE, DELETE, `scale` and `status` request.
+
+Like `deploy/argocd/project.yaml`, it is a cluster-wide object. The AppProject forbids Argo CD
+from creating those, so apply it by hand, once per cluster, **before** the Role gets `patch`:
+
+```powershell
+kubectl --context kind-incidentlens apply -f deploy/policies/remediator-restart-only.yaml
+```
+
+### The admission policy: tests
+
+```powershell
+./scripts/remediation/test-admission-policy.ps1
+```
+
+It sends 20 changes as the remediator's ServiceAccount, all with `--dry-run=server`: the API
+server runs RBAC and the policy as for a real request, then stores **nothing**. Expected:
+`RESULT: PASS - 20 of 20 as expected (3 allowed, 17 denied)`. A denial caused by an error inside
+the policy counts as a failure. Results so far: [Verified (C4b-1)](#verified-c4b-1-2026-12-10).
+
+## Emergency stop
+
+If the remediator does something unexpected, or you just want it to stop:
+
+```powershell
+./scripts/remediation/remediate.ps1 -EmergencyStop
+```
+
+1. It pauses Argo CD for `incidentlens-root` and `remediator`. This comes first, because
+   self-heal would otherwise scale the remediator back up within seconds.
+2. It scales the remediator to **0 pods** and waits until the pod is gone. With no process,
+   nothing can be claimed or executed.
+3. It lists approved remediations that haven't started. Withdraw each one with
+   `-Reject <id> -Approver <name>`, so it can't run after a resume (rejecting also works on an
+   approved remediation until the remediator claims it).
+
+A remediation that is already `running` may still finish its single request, because there is
+nothing to roll back halfway. Its result then shows up as usual.
+
+Extra layers, if needed:
+- Delete the Argo CD token (Settings → Accounts → remediator), so no sync is possible.
+- Delete the Secret `remediator-token` and restart incident-manager. Claims are then refused (503).
+
+Resume:
+
+```powershell
+./scripts/remediation/remediate.ps1 -ResumeRemediator
+```
+
+It refuses while an approved remediation is still waiting (use `-Force` to override). It
+re-applies the root app, and Argo CD restores the remediator from Git within about a minute.
+This also resumes any app that was paused for a drill.
+
 ## Security
 
-- **Least privilege, pinned by name.** In C4a, the remediator's Role allows `get` on the Deployments
-  orders, payments and inventory (`resourceNames`), `list` on pods, and `get` on the three
-  Argo CD Applications in the `argocd` namespace. That namespace has its own Role, created through the
-  chart's `rbac.otherNamespaces` ([helm.md](helm.md)). The Role gives no access to Secrets, exec,
-  create or delete, and no wildcards. CI checks this on every change.
+- **Least privilege, pinned by name, with a second guard for every write.** See
+  [Permissions](#permissions). The Role in `argocd` comes from the chart's
+  `rbac.otherNamespaces` ([helm.md](helm.md)).
 - **Pods can't be pinned.** Their names are random, so a rule like "delete only orders pods" is
   impossible. That is why `restart_deployment` patches the Deployment instead of deleting pods.
 - **Two tokens, two roles.** The approval token lives in no pod except incident-manager, which only
   compares it (in constant time). A compromised remediator can propose, but never approve.
 - **No secrets in output.** Tokens are never logged or printed, and the Discord webhook URL is
-  never logged.
+  never logged. The HTTP client's own request log, which would print URLs, is switched off.
+  Tests check that no token or webhook URL appears in reports, logs or Discord messages.
+- **No AI in the execution path.** The remediator acts only on the fixed allowlist and pre-checks.
+  It has no LLM client and doesn't use the investigator's code (a test checks both). The
+  investigator stays read-only (CI checks its Role).
 - **Discord failures never block remediation.** They are counted in
   `remediator_discord_notifications_total{result="failed"}`.
 
@@ -323,9 +460,11 @@ Check the permissions yourself, once the remediator is deployed:
 $sa = 'system:serviceaccount:incidentlens:remediator'
 kubectl --context kind-incidentlens auth can-i get deployment/inventory -n incidentlens --as $sa    # yes
 kubectl --context kind-incidentlens auth can-i get deployment/incident-manager -n incidentlens --as $sa  # no
-kubectl --context kind-incidentlens auth can-i patch deployment/inventory -n incidentlens --as $sa  # no (C4a)
+kubectl --context kind-incidentlens auth can-i patch deployment/inventory -n incidentlens --as $sa  # yes (C4b-1; the policy narrows it)
+kubectl --context kind-incidentlens auth can-i patch deployment/incident-manager -n incidentlens --as $sa  # no
 kubectl --context kind-incidentlens auth can-i get secrets -n incidentlens --as $sa                 # no
 kubectl --context kind-incidentlens auth can-i get applications.argoproj.io/orders -n argocd --as $sa  # yes
+kubectl --context kind-incidentlens auth can-i patch applications.argoproj.io/orders -n argocd --as $sa  # no
 ```
 
 ## Verified in the cluster (2026-12-10)
@@ -376,18 +515,58 @@ Also, `-List` printed an empty list as one blank entry (and would have merged se
 entries into one): `Invoke-RestMethod` returns a JSON array as a single object, so the script
 now unrolls it. Checked with `-List` (nothing waiting) and `-List -All` (#2 and #1).
 
-## C4b: switching on execution (not done)
+## Verified (C4b-1, 2026-12-10)
 
-C4b is planned, but nothing in this section has been done. It needs its own review and approval. It would:
+**Before the merge:**
+- **Kubernetes support:** v1.37.0 serves `admissionregistration.k8s.io/v1`
+  `ValidatingAdmissionPolicy` and its binding. The policy type-checks with no warnings.
+- **Admission policy:** tested with a temporary copy bound to a test user. That user was given
+  admin RBAC, so only the policy decided. All requests used `--dry-run=server`.
+  - Result: **20/20 as expected**. The 3 restart annotations (orders, payments, inventory) were
+    allowed. These 17 were denied, each by the rule meant for it: image, image hidden in a
+    restart patch, command, env, resources, replicas, pause, strategy, other template
+    annotation, template label, Deployment label, Deployment annotation, a non-allowlisted
+    Deployment, `scale`, delete, create, and a Deployment in another namespace.
+  - The same image change made by an admin was accepted, which shows the policy only affects
+    the remediator.
+  - The first version had a bug: `request.subResource` doesn't exist for normal requests. It
+    errored, and because the policy fails closed, it denied everything, including the restarts.
+    The test script now counts a denial caused by an error as a failure.
+- **Argo CD account** (Argo CD's own checker, `argocd admin settings rbac can`):
+  - `sync` is **Yes** on incidentlens/orders, payments and inventory.
+  - `sync` is **No** on the 7 other apps, on a look-alike name (`orders-evil`) and in another
+    project.
+  - **No** for the account on: get, update, delete, create, override, resource actions,
+    fine-grained update/delete, logs and exec on orders; get and update on projects,
+    repositories, clusters and applicationsets; accounts, certificates and gpgkeys.
+  - The Argo CD settings were applied as revision 3. The render changed only in the account and
+    permission lines, and all 10 apps stayed Synced.
+- **CI checker:** passes on the real files. It rejected all 14 deliberately widened copies, including
+  `update` or a 4th Deployment, `patch` on pods or Applications, Secrets, a token value in Git,
+  `patch` for the investigator, a policy that fails open or only warns, a missing policy,
+  an extra or wildcard Argo CD permission, a default Argo CD role, and an account that can log in.
+- **Tests:** remediator 59 passed; incident-manager 3 new tests for withdrawing approvals.
 
-1. Set `REMEDIATION_MODE: "execute"` and add `patch` to the Deployment and Application rules
-   (still pinned by `resourceNames`), and replace the CI dry-run guard with a guard that allows only those.
-2. Run **one bad-image drill**: pause the app, set a non-existent image, let the RCA propose
-   `sync_app`, approve it, and verify that Argo CD restores the Git image.
-3. Run **one inventory rollout restart** through an approved manual proposal, then measure the
-   recovery time.
+**After the merge** (pending: they need the new Role and your Argo CD token):
+- `test-admission-policy.ps1` as the real ServiceAccount;
+- live Argo CD token tests;
+- the emergency stop.
 
-Both would be run step by step, with a person approving each step.
+## C4b: switching on execution
+
+Approved decisions (2026-12-10):
+- `sync_app` goes through a dedicated Argo CD account with sync-only permissions.
+- `restart_deployment` is guarded by an admission policy.
+- After the two live tests, the remediator goes **back to `dry-run`**: real execution doesn't
+  stay switched on.
+
+| Step | What | Status |
+|---|---|---|
+| C4b-1 | The permissions and their guards ([Permissions](#permissions)), the Argo CD API client, CI checks, emergency stop, withdrawing approvals. `REMEDIATION_MODE` stays `dry-run` | Done (this page) |
+| C4b-2 | `REMEDIATION_MODE: "execute"` (CI then allows it) | Needs separate approval |
+| Test 1 | Inventory rolling restart through an approved proposal: recovery time, failed requests during the restart, audit, Discord | Needs approval before it runs |
+| Test 2 | Orders bad-image drill: the RCA proposes `sync_app`, a person approves, Argo CD restores the Git image | Needs approval before it runs |
+| Back to dry-run | `REMEDIATION_MODE: "dry-run"`, then verify that nothing can execute | After both tests |
 
 ## Troubleshooting
 
@@ -402,4 +581,10 @@ Both would be run step by step, with a person approving each step.
 | `refused`: `not_an_image_problem` | Restart proposed for a bad image | Fix the image (Git, or `sync_app` if the app is paused) |
 | `refused`: `target_cooldown` | Another action on this target < 10 min ago | Wait, and find out why the first one didn't help |
 | No automatic proposal | The RCA's cause has no known fix, the RCA is > 2 h old, the incident ended, or `AUTO_PROPOSE` is off | Propose manually, if it makes sense |
+| `refused`: `argocd_account` | Execute mode, but no Argo CD token | [The Argo CD token](#the-argo-cd-token-c4b-for-sync_app) |
+| `failed`: Argo CD API `HTTP 401` | Token expired, revoked, or the account was removed | Create a new token and Secret, restart the remediator |
+| `failed`: Argo CD API `HTTP 403` | The account may not sync that app (only orders, payments, inventory) | Expected for anything else; check `policy.csv` in `argocd-values.yaml` |
+| `failed`: Kubernetes API `HTTP 403` / `denied request` | The Role or the admission policy refused the request | Expected for anything except the restart annotation; `test-admission-policy.ps1` |
+| Preflight: `admission policy ... is missing` | The cluster was rebuilt, or the policy was deleted | `kubectl ... apply -f deploy/policies/remediator-restart-only.yaml` |
+| Remediator at 0 pods | An emergency stop is active | `remediate.ps1 -ResumeRemediator` |
 | No Discord message | Secret `investigator-discord` missing, or Discord failed | `remediator_discord_notifications_total`; the remediation itself is unaffected |

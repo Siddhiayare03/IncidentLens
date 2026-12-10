@@ -16,6 +16,7 @@ NOW = datetime.now(timezone.utc)
 INCIDENT_ID = "7d508c4c-d904-4cc5-a39e-2aef44c1ef73"
 TOKEN = "test-remediator-token-0123456789"
 DISCORD = "https://discord.com/api/webhooks/123/secret-part"
+ARGO_TOKEN = "test-argocd-token-0123456789-abcdef"
 
 
 def iso(dt: datetime) -> str:
@@ -25,6 +26,7 @@ def iso(dt: datetime) -> str:
 def settings(**overrides) -> Settings:
     values = {"incident_manager_url": "http://im", "kubernetes_api_url": "http://kube",
               "remediator_token": TOKEN, "discord_webhook_url": DISCORD, "verify_poll_seconds": 1,
+              "argocd_url": "http://argocd", "argocd_token": ARGO_TOKEN,
               "verify_timeout_seconds": 30}
     values.update(overrides)
     return Settings(**values)
@@ -71,6 +73,7 @@ class World:
                             "inventory": deployment("inventory")}
         self.pods = {"orders": [pod("orders-new", "ImagePullBackOff"), pod("orders-old")]}
         self.patch_status = 200
+        self.argocd_status = 200            # the Argo CD API's answer to a sync
         self.heal_after_polls: int | None = 2   # after a PATCH, healthy after this many GETs
         self._polls_since_patch: int | None = None
         # Discord
@@ -91,6 +94,9 @@ class World:
     def client(self, base_url: str = "") -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle), base_url=base_url)
 
+    def argocd_client(self) -> httpx.AsyncClient:
+        return self.client("http://argocd")
+
     def kube_client(self) -> httpx.AsyncClient:
         """Like the real one: relative API paths on the API server's address."""
         return self.client("http://kube")
@@ -103,6 +109,8 @@ class World:
             return self._incident_manager(request)
         if host == "kube":
             return self._kube(request)
+        if host == "argocd":
+            return self._argocd(request)
         if host == "discord.com":
             self.discord.append(json.loads(request.content))
             return httpx.Response(self.discord_status)
@@ -177,6 +185,16 @@ class World:
             selector = request.url.params.get("labelSelector", "")
             target = selector.split("=")[-1]
             return httpx.Response(200, json={"items": self.pods.get(target, [pod(f"{target}-ok")])})
+        return httpx.Response(404)
+
+    def _argocd(self, request: httpx.Request) -> httpx.Response:
+        if request.headers.get("Authorization") != f"Bearer {ARGO_TOKEN}":
+            return httpx.Response(401, json={"message": "invalid session"})
+        if self.argocd_status != 200:
+            return httpx.Response(self.argocd_status, json={"message": "permission denied"})
+        if request.method == "POST" and request.url.path.endswith("/sync"):
+            self._polls_since_patch = 0
+            return httpx.Response(200, json={"metadata": {"name": request.url.path.split("/")[-2]}})
         return httpx.Response(404)
 
     def _heal(self) -> None:

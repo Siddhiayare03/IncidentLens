@@ -55,10 +55,16 @@ Design notes:
 - **Pinned tool versions** (Python 3.12, Helm v4.2.2, Prometheus v3.16.0, Alertmanager v0.35.1) match the development PC, so "works on my machine" also means "works in CI".
 - **Caching:** pip packages and Docker layers are cached between runs, so later runs are faster.
 - **`fail-fast: false`:** if one service's tests fail, the others still finish, so you see every problem at once.
-- **Remediation guards** (C4a), in the Helm job. Lines that start with `#` are ignored, so comments may name the forbidden words:
-  - no `REMEDIATION_MODE: "execute"` anywhere in `deploy/helm/values/`;
-  - no `"patch"` or `"update"` verb in `values/remediator.yaml`. Execution is C4b, which replaces this guard after review;
-  - never, in any milestone: `secrets`, `"*"`, `"delete"`, `"deletecollection"`, `"create"`, `"escalate"`, `"bind"`, `"impersonate"`, `pods/exec` or `pods/attach` in the remediator's settings.
+- **Remediation guards** (C4), in the Helm job:
+  - No `REMEDIATION_MODE: "execute"` anywhere in `deploy/helm/values/` (comment lines are ignored). Execution (C4b-2) changes this guard in a separately approved review.
+  - `scripts/ci/check-remediation-rbac.py` parses the YAML and fails if the permissions around remediation are wider than reviewed ([remediation.md](remediation.md#permissions)):
+    - the remediator's Roles may only read, plus `patch` on exactly the orders/payments/inventory Deployments;
+    - nowhere Secrets, exec, wildcards, create, delete, escalate, bind or impersonate;
+    - no token in plain `env`;
+    - the investigator's Role is read-only;
+    - the admission policy exists, fails closed and denies;
+    - the Argo CD account is API-key only, with exactly the three sync permissions and an empty default role.
+  - Run it locally: `python scripts/ci/check-remediation-rbac.py .`
 - **`concurrency`:** on a pull request, a new push cancels the old, now outdated run. On `main` and tags every run finishes, so every commit gets its image.
 
 ### Image tags exist

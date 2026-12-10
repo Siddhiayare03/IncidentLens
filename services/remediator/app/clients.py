@@ -4,9 +4,10 @@ IncidentManager: proposals, claims and results go through incident-manager, whic
 record and the audit log. The remediator's token can propose, claim and report; it cannot approve.
 
 Kube: the Kubernetes API, with the pod's ServiceAccount token. The Role decides what works:
-in C4a only reads (get) of the three Deployments, their pods and the three Argo CD
-Applications; C4b adds `patch` on exactly those objects. Nothing else, ever: no Secrets, no
-exec, no delete, no create.
+reads (get) of the three Deployments, their pods and the three Argo CD Applications, and
+(C4b) `patch` on exactly those three Deployments, narrowed further by an admission policy to
+the restart annotation. Nothing else, ever: no Secrets, no exec, no delete, no create, no
+writes to Applications (syncs go through the Argo CD API, app/argocd.py).
 """
 
 import ssl
@@ -135,6 +136,8 @@ class Kube:
 
     async def send(self, request: ApiRequest) -> dict:
         """The action itself. Only ever called with a request from app/actions.py."""
+        if request.api != "kubernetes":
+            raise ValueError("not a Kubernetes request")
         response = await self.http.request(request.method, request.path, json=request.body,
                                            headers={"Content-Type": request.content_type})
         response.raise_for_status()

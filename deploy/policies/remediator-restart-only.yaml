@@ -1,0 +1,74 @@
+# Admission policy: the remediator's ServiceAccount may change ONLY the restart annotation
+# (`kubectl.kubernetes.io/restartedAt`) on the pod template of the orders, payments and
+# inventory Deployments. Guide: docs/remediation.md ("The admission policy").
+#
+# Why: Kubernetes RBAC can allow `patch` on a Deployment, but not "patch only this field".
+# With plain `patch`, a bug in the remediator (or someone with its token) could change the
+# image, the command, the replicas... This policy is checked by the API server itself, after
+# RBAC, for every write the ServiceAccount sends, whatever the remediator's code does.
+#
+# Cluster-wide objects: the AppProject forbids Argo CD from creating those, so this file is
+# applied by hand once per cluster (like deploy/argocd/project.yaml):
+#   kubectl --context kind-incidentlens apply -f deploy/policies/remediator-restart-only.yaml
+# Tested in docs/remediation.md ("The admission policy: tests"). CI checks that it stays strict.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: incidentlens-remediator-restart-only
+spec:
+  # If the policy can't be evaluated, the request is REJECTED (fail closed).
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["deployments", "deployments/scale", "deployments/status"]
+  # Only requests from the remediator's ServiceAccount; nobody else is affected.
+  matchConditions:
+    - name: only-the-remediator
+      expression: "request.userInfo.username == 'system:serviceaccount:incidentlens:remediator'"
+  variables:
+    - name: restartKey
+      expression: "'kubectl.kubernetes.io/restartedAt'"
+    - name: newAnnotations
+      expression: "object == null ? {} : object.spec.template.metadata.?annotations.orValue({})"
+    - name: oldAnnotations
+      expression: "oldObject == null ? {} : oldObject.spec.template.metadata.?annotations.orValue({})"
+  validations:
+    - expression: "request.operation == 'UPDATE' && request.?subResource.orValue('') == ''"
+      message: "the remediator may only update a Deployment (no create, delete, scale or status)"
+    - expression: "request.namespace == 'incidentlens' && request.name in ['orders', 'payments', 'inventory']"
+      message: "the remediator may only restart the orders, payments and inventory Deployments"
+    # Everything except the pod template's annotations must stay exactly as it was.
+    - expression: >-
+        object.spec.template.spec == oldObject.spec.template.spec &&
+        object.spec.selector == oldObject.spec.selector &&
+        object.spec.?replicas == oldObject.spec.?replicas &&
+        object.spec.?strategy == oldObject.spec.?strategy &&
+        object.spec.?minReadySeconds == oldObject.spec.?minReadySeconds &&
+        object.spec.?revisionHistoryLimit == oldObject.spec.?revisionHistoryLimit &&
+        object.spec.?progressDeadlineSeconds == oldObject.spec.?progressDeadlineSeconds &&
+        object.spec.?paused == oldObject.spec.?paused &&
+        object.spec.template.metadata.?labels == oldObject.spec.template.metadata.?labels
+      message: "the remediator may not change a Deployment's pods (image, command, env, resources...), replicas, selector or rollout settings"
+    - expression: >-
+        object.metadata.?labels == oldObject.metadata.?labels &&
+        object.metadata.?annotations == oldObject.metadata.?annotations
+      message: "the remediator may not change a Deployment's labels or annotations"
+    # The pod template's annotations: only restartedAt may change, nothing added or removed.
+    - expression: >-
+        variables.restartKey in variables.newAnnotations &&
+        variables.newAnnotations.all(k, k == variables.restartKey ||
+          (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
+        variables.oldAnnotations.all(k, k in variables.newAnnotations)
+      message: "the remediator may only set the restartedAt annotation on the pod template"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: incidentlens-remediator-restart-only
+spec:
+  policyName: incidentlens-remediator-restart-only
+  # Deny: a failed check rejects the request (not just a warning or an audit note).
+  validationActions: ["Deny"]
