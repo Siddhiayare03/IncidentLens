@@ -87,6 +87,11 @@ Examples:
   [remediation.md](remediation.md#the-argo-cd-account-disabled-by-default)). Before it, the live
   values matched `main` exactly, and the render differed only in `argocd-cm`, `argocd-rbac-cm`
   and the config checksum that restarts argocd-server, repo-server and the controller.
+- Revision 6 (C4b-1) set `application.sync.requireOverridePrivilegeForRevisionSync: "true"`:
+  syncing an app to anything other than its own target revision needs the `override`
+  permission, which the remediator's account doesn't have
+  ([remediation.md](remediation.md#permissions)). Live matched `main` before; the render
+  differed only in that `argocd-cm` line and the config checksum.
 
 ### 2. Bootstrap: the project and the root app
 

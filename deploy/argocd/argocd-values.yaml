@@ -26,6 +26,10 @@ configs:
     # A disabled account's tokens are all rejected, including any token it made for itself
     # (Argo CD always lets an account create tokens for itself; RBAC can't prevent that).
     accounts.remediator.enabled: "false"
+    # A sync may only use the app's own target revision (`main`), unless the caller also has the
+    # `override` permission (admins do; the remediator doesn't). Without this, a stolen
+    # remediator token could sync orders/payments/inventory to any old commit (C4b-1 test).
+    application.sync.requireOverridePrivilegeForRevisionSync: "true"
   # Argo CD's own permissions (separate from Kubernetes RBAC). policy.default is empty: an
   # account gets NOTHING unless a line below allows it. The remediator may only READ and SYNC
   # the three allowlisted apps: not change, create or delete any app, not see or sync any other

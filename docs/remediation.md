@@ -396,12 +396,11 @@ What `sync` also allows in Argo CD, and why it is acceptable (checked in C4b-1, 
 [Verified](#verified-c4b-1-2026-12-10)):
 - **Rollback** to an earlier deployed version uses the `sync` permission too. Argo CD refuses
   a rollback while auto-sync is on, which it is for all three apps (only a drill pauses it).
-- A sync request can name a **Git revision**, and Argo CD accepts another one (tested with a
-  dry run). The remediator always sends `main` (code, tested), so this matters only for a
-  stolen token while the account is enabled. With auto-sync and self-heal on, Argo CD should
-  return the app to `main` at its next check (not tested: that would deploy an old version).
-  Argo CD can require the `override` permission for this
-  (`application.sync.requireOverridePrivilegeForRevisionSync`); not set yet.
+- A sync request can name a **Git revision**. Since Argo CD Helm revision 6,
+  `application.sync.requireOverridePrivilegeForRevisionSync: "true"` means a sync to anything
+  other than the app's own target (`main`) also needs the `override` permission. Admins have
+  it; the remediator doesn't. Before that, a dry-run sync to an older commit was accepted
+  (C4b-1 test). The remediator always sends `main` (code, tested). CI checks the setting.
 - These would need a stolen token *and* an enabled account; the account is disabled except
   during an approved live test.
 
@@ -646,12 +645,21 @@ now unrolls it. Checked with `-List` (nothing waiting) and `-List -All` (#2 and 
     repositories, clusters and ApplicationSets list empty.
   - **A sync can name another Git revision:** a dry-run sync of orders to the older commit
     `83103dc` was accepted. Nothing was applied: the apps stayed Synced at `7544e21` with the
-    same images and deploy history. Argo CD has a setting that would require the `override`
-    permission for this (`application.sync.requireOverridePrivilegeForRevisionSync`). It is not
-    set yet: a separate decision.
+    same images and deploy history. Fixed in revision 6 (below).
   - **Rollback:** RBAC allows it, but Argo CD refuses it while auto-sync is on ("rollback
     cannot be initiated when auto-sync is enabled"). The test asked for a history entry that
     doesn't exist, so nothing could be rolled back.
+- **Revision 6** (`requireOverridePrivilegeForRevisionSync: "true"`; the account enabled only
+  inside `-During`, and disabled again afterwards):
+  - a dry-run sync to `main` is accepted on orders, payments and inventory (200);
+  - a dry-run sync to the older commit `83103dc`, or to `HEAD`, is now **denied** (403
+    "permission denied: applications, override, ..."), on all three apps;
+  - the other apps stay denied, and `get` still works on the three;
+  - nothing changed: the apps stayed Synced at `f251ed0` with the same images and history.
+- **A new token can be created while the account is disabled** (needed after the token list
+  was found empty; the token works only while the account is enabled). After revision 5 the old
+  token still worked, which suggests a Helm upgrade keeps the tokens; the list was probably
+  emptied when the expired test token was deleted in the UI.
 - **Emergency stop**, with test incident `993b65c1` (manual, inventory, sev4) and proposal #3,
   `restart_deployment` on inventory:
   1. `-EmergencyStop`: the remediator went to 0 pods, auto-sync was turned off on
