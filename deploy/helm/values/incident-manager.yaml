@@ -3,7 +3,7 @@
 # Guide: docs/incident-manager.md. Needs PostgreSQL (deploy/postgres/, docs/database.md).
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-incident-manager
-  tag: "sha-86e7650"
+  tag: "sha-2dfa202"
 port: 8004
 
 # Helm replaces the whole env map, so the chart's defaults are repeated here.
