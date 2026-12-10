@@ -250,25 +250,38 @@ create. Do it in the Argo CD UI, then store the token in a Secret without displa
 
 1. Open the UI (`kubectl --context kind-incidentlens -n argocd port-forward svc/argocd-server 8080:80`,
    then http://localhost:8080) and log in as admin.
-2. **Settings → Accounts → remediator → Tokens → Generate New**. Set **Expires In** (for example
-   `14d`, so a forgotten token stops working by itself), and click **Generate**. Copy the token
-   with the copy button; don't paste it anywhere else.
-3. In PowerShell (it reads the clipboard, creates the Secret, then clears the clipboard):
+2. **First** paste this function into PowerShell and press Enter. It only defines the
+   command; nothing happens yet. (Copying this block uses the clipboard, so do it *before*
+   copying the token: in C4b-1 the block itself ended up in the Secret this way.)
 
 ```powershell
 function New-ArgoCdTokenSecret {
     $token = (Get-Clipboard -Raw).Trim()
-    if ($token.Length -lt 100) { throw 'The clipboard does not hold an Argo CD token: copy it again.' }
+    # An Argo CD token is a JWT: three base64url parts joined by dots, nothing else.
+    if ($token -notmatch '^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$') {
+        Remove-Variable token
+        throw 'The clipboard does not hold an Argo CD token (eyJ...): copy it again, then rerun.'
+    }
+    kubectl --context kind-incidentlens -n incidentlens delete secret remediator-argocd-token --ignore-not-found
     kubectl --context kind-incidentlens -n incidentlens create secret generic remediator-argocd-token --from-literal=token=$token
     Set-Clipboard -Value ' '
     Remove-Variable token
+    kubectl --context kind-incidentlens -n incidentlens rollout restart deployment remediator
 }
-New-ArgoCdTokenSecret
-kubectl --context kind-incidentlens -n incidentlens rollout restart deployment remediator
 ```
 
+3. **Settings → Accounts → remediator → Tokens → Generate New**. Set **Expires In** (for example
+   `14d`, so a forgotten token stops working by itself), and click **Generate**. Copy the token
+   with the copy button; don't paste it anywhere else.
+4. Back in PowerShell, type `New-ArgoCdTokenSecret` and press Enter. It reads the clipboard,
+   checks that it holds a token, replaces the Secret, clears the clipboard and restarts the
+   remediator.
+
 Expected: `secret/remediator-argocd-token created` and `deployment.apps/remediator restarted`.
-`GET /actions` on the remediator then shows `"argocd_account_configured": true` (never the token).
+`GET /actions` on the remediator then shows `"argocd_account_configured": true` and
+`"argocd_token_rejected": false` (never the token). If the Secret holds anything that is not a
+JWT, the remediator ignores it, logs `ARGOCD_TOKEN is not an Argo CD token` (without the value)
+and `/actions` shows `"argocd_token_rejected": true`; the preflight reports it too.
 
 - **Optional:** without it, `sync_app` is refused in execute mode (pre-check `argocd_account`);
   restarts and dry runs don't need it.

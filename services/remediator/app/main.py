@@ -65,6 +65,9 @@ def start_loop(settings: Settings, http: httpx.AsyncClient, kube: httpx.AsyncCli
         return None
     if settings._discord_url_rejected:
         logger.warning("DISCORD_WEBHOOK_URL is not a Discord webhook URL: ignored, no Discord messages")
+    if settings._argocd_token_rejected:
+        logger.warning("ARGOCD_TOKEN is not an Argo CD token (expected a JWT): ignored, "
+                       "sync_app will be refused. Recreate the Secret (docs/remediation.md)")
     if settings.remediation_mode == "execute":
         logger.warning("REMEDIATION_MODE=execute: approved remediations WILL change the cluster")
     im = IncidentManager(http, settings)
@@ -105,6 +108,7 @@ def actions() -> dict:
         "mode": settings.remediation_mode,
         # Whether the Argo CD account's token is set (never the token itself).
         "argocd_account_configured": settings.argocd_token is not None,
+        "argocd_token_rejected": settings._argocd_token_rejected,
         "allowlist": {action: sorted(targets) for action, targets in ALLOWLIST.items()},
         "suggestions": {cause: {"action": action, "why": why}
                         for cause, (action, why) in SUGGESTIONS.items()},

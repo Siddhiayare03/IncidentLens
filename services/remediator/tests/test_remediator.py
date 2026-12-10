@@ -267,7 +267,7 @@ def test_forbidden_by_the_argocd_account_is_a_clear_failure():
 def test_an_invalid_argocd_token_is_a_clear_failure():
     world = World()
     world.add_remediation()
-    remediator, _ = build(world, remediation_mode="execute", argocd_token="wrong-token-0123456789")
+    remediator, _ = build(world, remediation_mode="execute", argocd_token="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.wrong-signature")
 
     run(remediator.run_once())
 
@@ -498,7 +498,8 @@ def test_the_http_api_cannot_trigger_an_action():
     with TestClient(app) as client:
         catalogue = client.get("/actions").json()
     assert catalogue["mode"] in ("dry-run", "execute")
-    assert set(catalogue) == {"mode", "argocd_account_configured", "allowlist", "suggestions"}
+    assert set(catalogue) == {"mode", "argocd_account_configured", "argocd_token_rejected",
+                              "allowlist", "suggestions"}
     assert catalogue["allowlist"]["sync_app"] == ["inventory", "orders", "payments"]
 
 
@@ -512,3 +513,34 @@ def test_without_a_token_the_loop_does_not_start(caplog):
 def test_a_non_discord_url_is_dropped_without_logging_it():
     s = settings(discord_webhook_url="https://evil.example/hook-secret")
     assert s.discord_webhook_url is None and s._discord_url_rejected
+
+
+@pytest.mark.parametrize("bad", [
+    "function New-ArgoCdTokenSecret {\r\n    $token = (Get-Clipboard -Raw).Trim()\r\n}",   # what really happened
+    "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig",      # pasted with the scheme
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig\n",           # trailing newline: an illegal header
+    "not-a-jwt-but-long-enough-0123456789",
+])
+def test_a_value_that_is_not_an_argocd_token_is_dropped_and_never_logged(bad, caplog):
+    from app.main import start_loop
+    s = settings(argocd_token=bad, remediation_mode="execute")
+    assert s.argocd_token is None and s._argocd_token_rejected
+    world = World()
+
+    async def start_and_stop():
+        start_loop(s, world.client(), world.client(), world.argocd_client()).cancel()
+    run(start_and_stop())
+    assert "ARGOCD_TOKEN is not an Argo CD token" in caplog.text
+    assert bad.strip() not in caplog.text and "Get-Clipboard" not in caplog.text
+
+
+def test_a_jwt_shaped_token_is_kept():
+    s = settings()
+    assert s.argocd_token is not None and not s._argocd_token_rejected
+
+
+def test_actions_shows_a_rejected_argocd_token(monkeypatch):
+    import app.main as main
+    monkeypatch.setattr(main, "settings", settings(argocd_token="clipboard text, not a token"))
+    catalogue = main.actions()
+    assert catalogue["argocd_account_configured"] is False and catalogue["argocd_token_rejected"] is True

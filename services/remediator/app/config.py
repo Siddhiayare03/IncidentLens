@@ -5,6 +5,7 @@ Kubernetes permissions are its Role (deploy/helm/values/remediator.yaml). Settin
 how often it looks, where things are, and whether it acts or only reports (REMEDIATION_MODE).
 """
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -15,13 +16,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Where Kubernetes mounts the pod's ServiceAccount token and the cluster's CA certificate.
 SERVICE_ACCOUNT_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 DISCORD_WEBHOOK_PREFIXES = ("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")
+# An Argo CD API token is a JWT: three base64url parts joined by dots, nothing else.
+ARGOCD_TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     service_name: str = "remediator"
-    service_version: str = "0.2.0"
+    service_version: str = "0.2.1"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_format: Literal["text", "json"] = "text"
     tracing_enabled: bool = False
@@ -79,6 +82,7 @@ class Settings(BaseSettings):
         return None if value in ("", None) else value
 
     _discord_url_rejected: bool = PrivateAttr(default=False)
+    _argocd_token_rejected: bool = PrivateAttr(default=False)
 
     @model_validator(mode="after")
     def _only_discord_webhooks(self) -> "Settings":
@@ -87,6 +91,12 @@ class Settings(BaseSettings):
         if url is not None and not url.get_secret_value().startswith(DISCORD_WEBHOOK_PREFIXES):
             self.discord_webhook_url = None
             self._discord_url_rejected = True
+        # Same reasoning: a wrong Secret (e.g. pasted text that is not a token) is dropped
+        # with a warning that never repeats the value, and /actions shows it.
+        token = self.argocd_token
+        if token is not None and not ARGOCD_TOKEN_SHAPE.fullmatch(token.get_secret_value()):
+            self.argocd_token = None
+            self._argocd_token_rejected = True
         return self
 
 

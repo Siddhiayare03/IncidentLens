@@ -309,6 +309,10 @@ Invoke-Check 'remediator' {
     if ($h.status -ne 'ok') { Add-Result 'remediator' 'FAIL' "health: $($h.status)" }
     elseif ($mode -ne 'dry-run') { Add-Result 'remediator' 'FAIL' "REMEDIATION_MODE=$mode - execution is not approved (C4b-2); go back to dry-run" }
     else { Add-Result 'remediator' 'PASS' "v$($h.version), REMEDIATION_MODE=dry-run (approved fixes are checked and reported, never applied)" }
+    # The Argo CD token: only whether it is loaded or was rejected (the value is never read here).
+    $a = Get-ServiceApi 'incidentlens' 'remediator' 8006 '/actions'
+    if ($a.argocd_token_rejected) { Add-Result 'remediator' 'WARN' "the Secret remediator-argocd-token does not hold an Argo CD token (ignored): recreate it (docs/remediation.md, 'The Argo CD token')" }
+    elseif ($a.argocd_account_configured) { Add-Result 'remediator' 'PASS' 'Argo CD token loaded (sync-only account remediator)' }
 }
 
 # 14. Secrets: they exist (names only - values are never read or printed).
