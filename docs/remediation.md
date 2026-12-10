@@ -24,6 +24,7 @@ in an audit log that cannot be edited.
 - [API](#api)
 - [Metrics](#metrics)
 - [Security](#security)
+- [Verified in the cluster (2026-12-10)](#verified-in-the-cluster-2026-12-10)
 - [C4b: switching on execution (not done)](#c4b-switching-on-execution-not-done)
 - [Troubleshooting](#troubleshooting)
 
@@ -101,7 +102,7 @@ Rules that the code enforces (not just conventions):
 5. **Pre-checks** run again *now*, not when it was proposed (see below). One failure leads to `refused`,
    with the reason.
 6. **Act.**
-   - C4a: no action is taken. The result is `dry_run`, and `outcome.details.request` holds the exact
+   - C4a: no action is taken. The result is `dry_run`, and `outcome.request` holds the exact
      request that would have been sent.
    - C4b: one PATCH request, then a recovery check for up to 5 minutes. The result is `succeeded`
      or `failed`.
@@ -129,7 +130,7 @@ remove a `CHAOS_*` variable that was added by hand: Argo CD only restores fields
 ## Pre-checks
 
 They run immediately before acting, because the cluster may have changed since the proposal.
-Every check is stored in `outcome.details.checks` as `{name, ok, detail}`.
+Every check is stored in `outcome.prechecks` as `{name, ok, detail}`.
 
 | Check | Fails when |
 |---|---|
@@ -326,6 +327,51 @@ kubectl --context kind-incidentlens auth can-i patch deployment/inventory -n inc
 kubectl --context kind-incidentlens auth can-i get secrets -n incidentlens --as $sa                 # no
 kubectl --context kind-incidentlens auth can-i get applications.argoproj.io/orders -n argocd --as $sa  # yes
 ```
+
+## Verified in the cluster (2026-12-10)
+
+An end-to-end test of C4a on the kind cluster, approved beforehand. Every approval was given
+by a person with `remediate.ps1`.
+
+**Before:**
+- `REMEDIATION_MODE=dry-run`, both in the Deployment and in the live `GET /actions`.
+- Roles: `get`/`list` only; no ClusterRoleBinding.
+- `kubectl auth can-i` as the remediator:
+  - yes: `get deployment/inventory`, `list pods`, `get applications/orders`;
+  - no: `get deployment/incident-manager`, `patch deployment/inventory`, `delete pods`,
+    `get secrets`, `get applications/incidentlens-root`, `patch applications/orders`.
+- Recorded:
+  - inventory: pod UID `6cfbabf8-…`, Deployment generation 42;
+  - orders: generation 74;
+  - both Argo CD apps: Synced, last operation and history length.
+
+**Test incident** `2ee07587` (manual, inventory, sev4). It has no RCA, so nothing was proposed
+automatically. It is now resolved and excluded from the statistics (`STATS_EXCLUSIONS`).
+
+| # | Proposal | Approved → claimed → reported | Result |
+|---|---|---|---|
+| 1 | `restart_deployment` inventory | 15:46:11 → 15:46:16 → 15:46:17 | **`dry_run`**: 7/7 pre-checks passed. Would send `PATCH /apis/apps/v1/namespaces/incidentlens/deployments/inventory` (`application/merge-patch+json`) setting `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` |
+| 2 | `sync_app` orders | 15:49:18 → 15:49:19 → 15:49:19 | **`refused`**: `app_out_of_sync` failed: "orders is Synced: nothing differs from Git, so a sync changes nothing". The other 6 checks passed |
+
+**What was checked:**
+- **Audit trail:** each remediation has exactly 4 rows (proposed → approved → claimed → result),
+  with the right actors (`claude` proposed, `Siddhi` approved, `remediator` claimed and reported).
+- **Incident timeline:** the same steps as `remediation` events.
+- **Metrics:**
+  - `incident_remediations_total`: proposed/approved/running 2, `dry_run` 1, `refused` 1;
+  - `remediator_runs_total{restart_deployment,dry_run}` 1, `{sync_app,refused}` 1;
+  - `remediator_discord_notifications_total{sent}` 2;
+  - 0 failed loop rounds.
+- **Discord:** a message per outcome, sent within about 1 s.
+- **Nothing changed in the cluster:** after both tests, inventory had the same pod UID,
+  generation 42, its old `restartedAt` value and 0 restarts. Orders: generation 74, same pod.
+  Both Argo CD apps had the same last operation, revision and history. Snapshots before and
+  after were identical.
+
+**Fixed along the way:** `remediate.ps1` failed on its first write. PowerShell 7 refuses to send
+a Bearer token to `http://` unless told otherwise, and the script then showed an empty error.
+It now allows that for the port-forward (which only reaches `localhost`, and from there runs
+inside kubectl's encrypted connection), and it prints the real error when there is no HTTP answer.
 
 ## C4b: switching on execution (not done)
 
