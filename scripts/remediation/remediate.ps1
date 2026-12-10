@@ -19,8 +19,9 @@
 
     EMERGENCY STOP (docs/remediation.md, "Emergency stop"):
       -EmergencyStop     pauses Argo CD (root app + remediator app, so self-heal can't undo it),
-                         scales the remediator to 0 pods, and lists approvals still waiting:
-                         withdraw each with -Reject. Nothing can be claimed or executed.
+                         scales the remediator to 0 pods, disables its Argo CD account, and lists
+                         approvals still waiting: withdraw each with -Reject. Nothing can be
+                         claimed or executed. -ResumeRemediator does NOT re-enable the account.
       -ResumeRemediator  resumes Argo CD (it restores the remediator from Git). Refuses while an
                          approval is still waiting, unless -Force.
 
@@ -136,7 +137,9 @@ try {
             Start-Sleep -Seconds 1
         }
         if ($left.Count) { throw "remediator pod(s) still running after 60 s: $($left -join ', ')" }
-        Write-Host 'EMERGENCY STOP: Argo CD paused (incidentlens-root, remediator); remediator scaled to 0 pods.' -ForegroundColor Yellow
+        # Also disable the Argo CD account: every remediator token stops working at once.
+        & (Join-Path $PSScriptRoot 'argocd-account.ps1') -Disable -Context $Context
+        Write-Host 'EMERGENCY STOP: Argo CD paused (incidentlens-root, remediator); remediator scaled to 0 pods; Argo CD account remediator disabled.' -ForegroundColor Yellow
         Write-Host 'Nothing can claim or execute a remediation now. A running one may still finish its single request.'
     }
     $forward = Start-Process kubectl -PassThru -WindowStyle Hidden -ArgumentList @(

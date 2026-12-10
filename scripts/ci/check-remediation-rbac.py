@@ -8,8 +8,9 @@ Checks, in the files in Git:
   2. The investigator's Role (deploy/helm/values/investigator.yaml): read-only, no Secrets.
   3. The admission policy (deploy/policies/remediator-restart-only.yaml) exists, fails closed,
      targets the remediator's ServiceAccount and denies (not just warns).
-  4. The Argo CD account `remediator` (deploy/argocd/argocd-values.yaml): API key only, and
-     ONLY `sync` on incidentlens/orders, payments and inventory; nothing else for anyone new.
+  4. The Argo CD account `remediator` (deploy/argocd/argocd-values.yaml): API key only,
+     disabled in Git (enabled only by hand during an approved live test), and ONLY `get` and
+     `sync` on incidentlens/orders, payments and inventory; nothing else for anyone new.
   5. No token value is written into any values file's plain `env`.
 
 Run:   python scripts/ci/check-remediation-rbac.py [repo root]
@@ -28,7 +29,8 @@ DANGEROUS_RESOURCES = {"secrets", "*", "pods/exec", "pods/attach", "pods/portfor
                        "clusterrolebindings"}
 REMEDIATOR_SA = "system:serviceaccount:incidentlens:remediator"
 EXPECTED_ARGO_LINES = {
-    *(f"p, role:remediator-sync, applications, sync, incidentlens/{t}, allow" for t in TARGETS),
+    *(f"p, role:remediator-sync, applications, {action}, incidentlens/{t}, allow"
+      for t in TARGETS for action in ("get", "sync")),
     "g, remediator, role:remediator-sync",
 }
 
@@ -108,7 +110,10 @@ def check_argocd(root: Path) -> None:
     accounts = {k: v for k, v in (configs.get("cm") or {}).items() if k.startswith("accounts.")}
     if accounts.get("accounts.remediator") != "apiKey":
         fail("Argo CD: accounts.remediator must be exactly `apiKey` (no UI login)")
-    extra = set(accounts) - {"accounts.remediator"}
+    if str(accounts.get("accounts.remediator.enabled")).lower() != "false":
+        fail('Argo CD: accounts.remediator.enabled must be "false" in Git '
+             "(enabled only by hand during an approved live test)")
+    extra = set(accounts) - {"accounts.remediator", "accounts.remediator.enabled"}
     if extra:
         fail(f"Argo CD: unreviewed accounts {sorted(extra)}")
     rbac = configs.get("rbac") or {}

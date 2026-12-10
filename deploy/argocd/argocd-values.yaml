@@ -22,14 +22,23 @@ configs:
     # The remediator's Argo CD account (C4b, docs/remediation.md). `apiKey` only: it can hold
     # an API token, but it can't log in to the UI. Its permissions are in `rbac` below.
     accounts.remediator: apiKey
+    # DISABLED except during an approved live test (scripts/remediation/argocd-account.ps1).
+    # A disabled account's tokens are all rejected, including any token it made for itself
+    # (Argo CD always lets an account create tokens for itself; RBAC can't prevent that).
+    accounts.remediator.enabled: "false"
   # Argo CD's own permissions (separate from Kubernetes RBAC). policy.default is empty: an
-  # account gets NOTHING unless a line below allows it. The remediator may only SYNC the three
-  # allowlisted apps: not read, change, create or delete any app, not sync any other app, not
-  # touch projects, repositories, clusters or accounts. CI checks these lines
+  # account gets NOTHING unless a line below allows it. The remediator may only READ and SYNC
+  # the three allowlisted apps: not change, create or delete any app, not see or sync any other
+  # app, not touch projects, repositories, clusters or accounts. `get` is needed because Argo
+  # CD checks it before `sync` (v3.6); the remediator's Kubernetes Role can already read these
+  # three Applications, so it reveals nothing new. CI checks these lines
   # (scripts/ci/check-remediation-rbac.py).
   rbac:
     policy.default: ""
     policy.csv: |
+      p, role:remediator-sync, applications, get, incidentlens/orders, allow
+      p, role:remediator-sync, applications, get, incidentlens/payments, allow
+      p, role:remediator-sync, applications, get, incidentlens/inventory, allow
       p, role:remediator-sync, applications, sync, incidentlens/orders, allow
       p, role:remediator-sync, applications, sync, incidentlens/payments, allow
       p, role:remediator-sync, applications, sync, incidentlens/inventory, allow
