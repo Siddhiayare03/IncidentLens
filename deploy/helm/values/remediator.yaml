@@ -11,7 +11,7 @@
 # Execution itself (REMEDIATION_MODE: "execute") is C4b-2: separately approved, CI refuses it.
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-remediator
-  tag: "sha-b87c560"
+  tag: "sha-86e7650"
 port: 8006
 
 env:
