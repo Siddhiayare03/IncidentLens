@@ -15,6 +15,15 @@
     The script opens a temporary port-forward to incident-manager on the LOCAL kind cluster
     (context kind-incidentlens) and closes it at the end.
 
+    -Reject also withdraws an APPROVED remediation that the remediator hasn't started yet.
+
+    EMERGENCY STOP (docs/remediation.md, "Emergency stop"):
+      -EmergencyStop     pauses Argo CD (root app + remediator app, so self-heal can't undo it),
+                         scales the remediator to 0 pods, and lists approvals still waiting:
+                         withdraw each with -Reject. Nothing can be claimed or executed.
+      -ResumeRemediator  resumes Argo CD (it restores the remediator from Git). Refuses while an
+                         approval is still waiting, unless -Force.
+
 .EXAMPLE
     ./scripts/remediation/remediate.ps1 -List
     ./scripts/remediation/remediate.ps1 -Show 3
@@ -22,6 +31,8 @@
     ./scripts/remediation/remediate.ps1 -Reject 3 -Approver "Siddhi" -Comment "Fix Git instead"
     ./scripts/remediation/remediate.ps1 -Propose -IncidentId <uuid> -Action restart_deployment `
         -Target inventory -Reason "Pod stuck after the database came back" -Actor "Siddhi"
+    ./scripts/remediation/remediate.ps1 -EmergencyStop
+    ./scripts/remediation/remediate.ps1 -ResumeRemediator
 #>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', DefaultParameterSetName = 'List')]
 param(
@@ -44,6 +55,9 @@ param(
     [Parameter(ParameterSetName = 'Propose', Mandatory)][ValidateLength(5, 2000)][string]$Reason,
     [Parameter(ParameterSetName = 'Propose', Mandatory)]
     [ValidatePattern('^[A-Za-z0-9._\- ]+$')][string]$Actor,
+    [Parameter(ParameterSetName = 'EmergencyStop', Mandatory)][switch]$EmergencyStop,
+    [Parameter(ParameterSetName = 'Resume', Mandatory)][switch]$ResumeRemediator,
+    [Parameter(ParameterSetName = 'Resume')][switch]$Force,
     [int]$LocalPort = 18004
 )
 
@@ -96,8 +110,35 @@ function Format-Remediation($r) {
     if ($r.outcome_summary) { Write-Host "     outcome: $($r.outcome_summary)" }
 }
 
+$Repo = (Resolve-Path "$PSScriptRoot/../..").Path
+
+function Invoke-Kube {
+    $out = & kubectl --context $Context @args 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "kubectl $($args -join ' ') failed: $out" }
+    $out
+}
+
+function Get-Waiting {
+    @(Invoke-Api GET '/remediations?status=approved' | ForEach-Object { $_ })
+}
+
 $forward = $null
 try {
+    if ($PSCmdlet.ParameterSetName -eq 'EmergencyStop') {
+        # Order matters: pause Argo CD FIRST, or self-heal would scale the remediator back up.
+        $pause = Join-Path $Repo 'deploy/argocd/pause-sync.yaml'
+        Invoke-Kube -n argocd patch application incidentlens-root --type merge --patch-file $pause | Out-Null
+        Invoke-Kube -n argocd patch application remediator --type merge --patch-file $pause | Out-Null
+        Invoke-Kube -n $Namespace scale deployment remediator --replicas=0 | Out-Null
+        foreach ($i in 1..60) {        # wait until the pod is really gone (at most ~60 s)
+            $left = @(& kubectl --context $Context -n $Namespace get pods -l app.kubernetes.io/name=remediator -o name 2>$null)
+            if (-not $left.Count) { break }
+            Start-Sleep -Seconds 1
+        }
+        if ($left.Count) { throw "remediator pod(s) still running after 60 s: $($left -join ', ')" }
+        Write-Host 'EMERGENCY STOP: Argo CD paused (incidentlens-root, remediator); remediator scaled to 0 pods.' -ForegroundColor Yellow
+        Write-Host 'Nothing can claim or execute a remediation now. A running one may still finish its single request.'
+    }
     $forward = Start-Process kubectl -PassThru -WindowStyle Hidden -ArgumentList @(
         '--context', $Context, '-n', $Namespace, 'port-forward', 'svc/incident-manager', "${LocalPort}:8004")
     $ready = $false
@@ -108,6 +149,31 @@ try {
     if (-not $ready) { throw "incident-manager did not answer on $Url. Is the kind cluster running?" }
 
     switch ($PSCmdlet.ParameterSetName) {
+        'EmergencyStop' {
+            $waiting = Get-Waiting
+            if ($waiting.Count) {
+                Write-Host "`nApproved and not started - withdraw each so it can't run after a resume:" -ForegroundColor Yellow
+                foreach ($r in $waiting) {
+                    Format-Remediation $r
+                    Write-Host "     ./scripts/remediation/remediate.ps1 -Reject $($r.id) -Approver <your name> -Comment 'emergency stop'"
+                }
+            } else { Write-Host 'No approved remediation is waiting.' }
+            Write-Host "`nTo resume later: ./scripts/remediation/remediate.ps1 -ResumeRemediator"
+        }
+        'Resume' {
+            $waiting = Get-Waiting
+            if ($waiting.Count -and -not $Force) {
+                $waiting | ForEach-Object { Format-Remediation $_ }
+                throw "$($waiting.Count) approved remediation(s) would run as soon as the remediator is back. Withdraw them with -Reject first (or use -Force)."
+            }
+            if ($PSCmdlet.ShouldProcess('Argo CD (all apps follow Git again) and the remediator', 'Resume')) {
+                Invoke-Kube apply -f (Join-Path $Repo 'deploy/argocd/root-app.yaml') | Out-Null
+                Invoke-Kube -n argocd patch application incidentlens-root --type merge `
+                    --patch-file (Join-Path $Repo 'deploy/argocd/sync-now.yaml') | Out-Null
+                Write-Host 'Argo CD resumed: it restores the remediator (and every app) from Git within ~1 min.' -ForegroundColor Green
+                Write-Host 'Note: this also resumes any app paused for a drill.'
+            }
+        }
         'List' {
             $query = if ($All) { '?limit=50' } else { '?status=proposed&status=approved&status=running' }
             # Invoke-RestMethod returns a JSON array as ONE object: unroll it into its items.
@@ -140,7 +206,8 @@ try {
         }
         'Reject' {
             $done = Invoke-Api POST "/remediations/$Reject/reject" @{ approver = $Approver; comment = $Comment } -WithToken
-            Write-Host "Rejected #$($done.id)." -ForegroundColor Yellow
+            $what = if ($done.audit[-1].message -like 'approval withdrawn*') { 'Approval withdrawn for' } else { 'Rejected' }
+            Write-Host "$what #$($done.id)." -ForegroundColor Yellow
         }
         'Propose' {
             $body = @{ action = $Action; target = $Target; reason = $Reason; actor = $Actor }

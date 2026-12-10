@@ -199,8 +199,9 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
                                                                         ▼ approved
  remediator ──claim──► pre-checks ──► dry run (C4a) │ one PATCH + recovery check (C4b) ──► result
                          │
-                         └──GET──► Kubernetes API (Deployments orders/payments/inventory, pods)
-                                   Argo CD Applications (namespace argocd, the same three)
+                         ├──GET/PATCH*──► Kubernetes API (Deployments orders/payments/inventory, pods)
+                         │                 * PATCH: Role + admission policy, restart annotation only
+                         └──sync*──► Argo CD API, account `remediator` (sync only, same three apps)
 ```
 
 - A **third** separate service. The investigator stays read-only, incident-manager stays the
@@ -211,7 +212,9 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - **Pull, not push.** The remediator has no endpoint that starts an action. It takes approved work from
   incident-manager, claims it atomically, and checks again *at that moment* that the action is still safe.
 - **Allowlist, not commands.** Two actions on three targets, mapped to fixed API requests. RBAC
-  pins every rule to those objects by name. In C4a the Role is read-only, so it is a dry run end to end.
+  pins every rule to those objects by name, and each write has a second guard: an admission
+  policy (restart annotation only) and a sync-only Argo CD account. `REMEDIATION_MODE` stays
+  `dry-run` until execution is approved.
   See [remediation.md](remediation.md).
 
 ## CI/CD and GitOps (Phase 3)

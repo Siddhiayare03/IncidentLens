@@ -72,7 +72,7 @@ Base address: `http://localhost:8004` (locally, or through port-forward). Intera
 | `GET /incidents/{id}/rca` | The newest RCA report of the incident | 200 | 404 (no incident, or not investigated yet), 422 |
 | `POST /incidents/{id}/remediations` | Propose a fix ([remediation.md](remediation.md#api)). Needs the remediator or the approval token | 201 + the remediation | 401, 404, 409, 422, 503 |
 | `GET /incidents/{id}/remediations`, `GET /remediations`, `GET /remediations/{id}` | Remediations of an incident / all (filters `status`, `target`, `limit`) / one with its audit trail | 200 | 404, 422 |
-| `POST /remediations/{id}/approve`, `/reject` | A person's decision. Needs the approval token | 200 | 401, 404, 409, 503 |
+| `POST /remediations/{id}/approve`, `/reject` | A person's decision. `reject` also withdraws an approval the remediator hasn't started (since 0.11.0). Needs the approval token | 200 | 401, 404, 409, 503 |
 | `POST /remediations/{id}/claim`, `/result` | For the remediator only. Needs the remediator token | 200 | 401, 404, 409, 422, 503 |
 | `GET /health` | Liveness: the process is up (does **not** check the database) | 200 | |
 | `GET /ready` | Readiness: runs `SELECT 1` on the database | 200 | 503 database unreachable |
@@ -368,7 +368,8 @@ Since 0.10.0 (C4). The full guide, including setup, is [remediation.md](remediat
 - **Rules** (`app/remediations.py`):
   - The allowlist (`sync_app`, `restart_deployment` on orders, payments, inventory).
   - The lifecycle: `proposed → approved → running → succeeded | failed | refused | dry_run`,
-    or `rejected` / `expired`.
+    or `rejected` / `expired`. Since 0.11.0 (C4b) a person can also reject an `approved`
+    remediation until it is claimed (audit: "approval withdrawn"), for the emergency stop.
   - Time limits (60 / 15 / 30 min, applied lazily before every read and decision).
   - Atomic claims (`SELECT ... FOR UPDATE`).
 - **Two tokens:**
@@ -541,7 +542,7 @@ The tests use a **real PostgreSQL**: [testcontainers](https://testcontainers.com
 throwaway `postgres:19.0-trixie` container for the run and removes it afterwards, on your PC and
 in GitHub Actions. **Docker Desktop must be running.**
 - The first run downloads the image.
-- After that, the 241 tests take about 40 s.
+- After that, the 244 tests take about 45 s.
 
 They cover:
 - every endpoint, filter and paging

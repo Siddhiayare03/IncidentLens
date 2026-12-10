@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     service_name: str = "remediator"
-    service_version: str = "0.1.0"
+    service_version: str = "0.2.0"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_format: Literal["text", "json"] = "text"
     tracing_enabled: bool = False
@@ -39,10 +39,17 @@ class Settings(BaseSettings):
     # It can NOT approve: approving needs a different token that only a person uses.
     remediator_token: SecretStr | None = Field(default=None, min_length=16)
 
+    # ---- the Argo CD API, for sync_app (C4b) ----
+    # In-cluster address of argocd-server. The token belongs to the Argo CD account
+    # `remediator`, which may ONLY sync incidentlens/orders, payments and inventory. From the
+    # hand-made Secret `remediator-argocd-token`. Not set: sync_app is refused in execute mode.
+    argocd_url: str = "http://argocd-server.argocd.svc"
+    argocd_token: SecretStr | None = Field(default=None, min_length=16)
+
     # ---- dry-run or execute ----
     # dry-run: approved remediations are claimed and pre-checked, and the report says what
     #          WOULD have been done; nothing in the cluster changes. The C4a setting.
-    # execute: the action is carried out (needs the write permissions of C4b as well).
+    # execute: the action is carried out (C4b-2, approved separately; CI refuses it in Git).
     remediation_mode: Literal["dry-run", "execute"] = "dry-run"
 
     # ---- the loop ----
@@ -66,7 +73,7 @@ class Settings(BaseSettings):
     # ---- Discord: proposals and outcomes (the investigator's channel and Secret) ----
     discord_webhook_url: SecretStr | None = None
 
-    @field_validator("discord_webhook_url", "remediator_token", mode="before")
+    @field_validator("discord_webhook_url", "remediator_token", "argocd_token", mode="before")
     @classmethod
     def _empty_means_unset(cls, value):
         return None if value in ("", None) else value

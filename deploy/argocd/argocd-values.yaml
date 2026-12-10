@@ -19,6 +19,21 @@ configs:
     # cluster, so a push notification (webhook) isn't possible here.)
     timeout.reconciliation: 120s
     timeout.reconciliation.jitter: 60s
+    # The remediator's Argo CD account (C4b, docs/remediation.md). `apiKey` only: it can hold
+    # an API token, but it can't log in to the UI. Its permissions are in `rbac` below.
+    accounts.remediator: apiKey
+  # Argo CD's own permissions (separate from Kubernetes RBAC). policy.default is empty: an
+  # account gets NOTHING unless a line below allows it. The remediator may only SYNC the three
+  # allowlisted apps: not read, change, create or delete any app, not sync any other app, not
+  # touch projects, repositories, clusters or accounts. CI checks these lines
+  # (scripts/ci/check-remediation-rbac.py).
+  rbac:
+    policy.default: ""
+    policy.csv: |
+      p, role:remediator-sync, applications, sync, incidentlens/orders, allow
+      p, role:remediator-sync, applications, sync, incidentlens/payments, allow
+      p, role:remediator-sync, applications, sync, incidentlens/inventory, allow
+      g, remediator, role:remediator-sync
 
 # Single sign-on (Dex) and notifications aren't used: we log in as admin locally,
 # and alerts go through Alertmanager.

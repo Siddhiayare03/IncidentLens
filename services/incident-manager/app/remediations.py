@@ -194,16 +194,25 @@ def _refuse(session: Session, message: str) -> None:
 
 
 def decide(session: Session, remediation_id: int, data: RemediationDecision, approve: bool) -> Remediation:
-    """A person approves or rejects a proposal."""
+    """A person approves or rejects a proposal.
+
+    Rejecting also works on an APPROVED remediation the remediator hasn't claimed yet: a person
+    can withdraw an approval (the emergency stop, docs/remediation.md). Once claimed (running)
+    it can't be stopped this way: the action is a single request that may already be sent.
+    """
     r = _lock(session, remediation_id)
-    if r.status != "proposed":
-        _refuse(session, f"{_label(r)} is {r.status}: only a proposed remediation can be "
-                         f"{'approved' if approve else 'rejected'}")
+    allowed = ("proposed",) if approve else ("proposed", "approved")
+    if r.status not in allowed:
+        _refuse(session, f"{_label(r)} is {r.status}: only a proposed remediation can be approved"
+                if approve else f"{_label(r)} is {r.status}: only a proposed or approved (not yet "
+                                "started) remediation can be rejected")
+    withdrawn = not approve and r.status == "approved"
     if approve and r.incident.status not in ACTIVE_STATUSES:
         _refuse(session, f"The incident is {r.incident.status}: nothing to fix any more")
     r.decided_by, r.decided_at, r.decision_comment = data.approver, now(), data.comment
     word = "approved" if approve else "rejected"
-    message = f"{word} by {data.approver}" + (f": {data.comment}" if data.comment else "")
+    action = "approval withdrawn" if withdrawn else word
+    message = f"{action} by {data.approver}" + (f": {data.comment}" if data.comment else "")
     _record(session, r, word, data.approver, message, {"comment": data.comment}, new_status=word)
     commit(session)
     return r

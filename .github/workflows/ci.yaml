@@ -102,27 +102,26 @@ jobs:
             echo "::error::LLM_PROVIDER=anthropic / ANTHROPIC_API_KEY / AUTO_INVESTIGATION_ALLOW_PAID_AI must not be set in deploy/helm/values (not approved)"
             exit 1
           fi
-      # Remediation (C4): the remediator changes the cluster only after a person's approval, and
-      # in C4a it may not change it at all. Two guards on its settings (docs/remediation.md):
-      # 1. dry-run only: execution is switched on in C4b, by removing this guard in review.
-      # 2. its Role never gets dangerous permissions, whatever milestone.
-      - name: Remediator stays in dry-run (C4a)
+      # Remediation (C4): the remediator changes the cluster only after a person's approval.
+      # Two guards (docs/remediation.md, "Permissions"; docs/ci-cd.md):
+      # 1. dry-run only: execution (C4b-2) is switched on only after a separate approval, by
+      #    changing this guard in review. `grep -v` drops comment lines.
+      # 2. the permissions around it stay exactly as reviewed: the remediator's Roles (reads, plus
+      #    `patch` on the three Deployments only), the investigator's read-only Role, the
+      #    admission policy, and the Argo CD account's sync-only permissions.
+      - name: Remediator stays in dry-run (C4b-2 not approved)
         run: |
-          # `grep -v` drops comment lines, so explanations may name the forbidden words.
           if grep -rnE 'REMEDIATION_MODE:[[:space:]]*"?execute' deploy/helm/values/ | grep -vE ':[0-9]+:[[:space:]]*#'; then
-            echo "::error::REMEDIATION_MODE=execute is not approved yet (C4b); keep dry-run"
+            echo "::error::REMEDIATION_MODE=execute is not approved yet (C4b-2); keep dry-run"
             exit 1
           fi
-          if grep -nE '"(patch|update)"' deploy/helm/values/remediator.yaml | grep -vE '^[0-9]+:[[:space:]]*#'; then
-            echo "::error::write permissions for the remediator are not approved yet (C4b)"
-            exit 1
-          fi
-      - name: Remediator Role has no dangerous permissions
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Remediation permissions are as reviewed
         run: |
-          if grep -nE 'secrets|"\*"|"delete"|"deletecollection"|"create"|"escalate"|"bind"|"impersonate"|pods/exec|pods/attach' deploy/helm/values/remediator.yaml | grep -vE '^[0-9]+:[[:space:]]*#'; then
-            echo "::error::the remediator's Role must never allow secrets, wildcards, delete, create, exec, escalate, bind or impersonate"
-            exit 1
-          fi
+          python -m pip install --quiet "pyyaml==6.0.4"
+          python scripts/ci/check-remediation-rbac.py .
       - uses: azure/setup-helm@v5
         with:
           version: v4.2.2       # same version as on the development PC

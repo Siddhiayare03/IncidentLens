@@ -10,12 +10,13 @@ from fastapi.testclient import TestClient
 from app import actions
 from app.actions import ALLOWLIST, build_request, suggest
 from app.checks import common_checks, restart_checks, sync_checks, verify_recovery
+from app.argocd import ArgoCD
 from app.clients import IncidentManager, Kube
 from app.executor import Executor
 from app.loop import Remediator
 from app.notify import DiscordNotifier
-from tests.fakes import (DISCORD, INCIDENT_ID, NOW, TOKEN, World, application, deployment, iso, pod,
-                         settings)
+from tests.fakes import (ARGO_TOKEN, DISCORD, INCIDENT_ID, NOW, TOKEN, World, application, deployment,
+                         iso, pod, settings)
 
 
 def run(coro):
@@ -32,8 +33,8 @@ def build(world: World, **overrides):
     im = IncidentManager(http, s)
     notifier = DiscordNotifier(s.discord_webhook_url, http)
     clock = iter(range(0, 100_000, 5))   # each recovery poll "takes" 5 s: no real waiting
-    executor = Executor(s, im, Kube(world.kube_client(), s), notifier, sleep=no_sleep,
-                        clock=lambda: next(clock))
+    executor = Executor(s, im, Kube(world.kube_client(), s), notifier,
+                        ArgoCD(world.argocd_client(), s), sleep=no_sleep, clock=lambda: next(clock))
     return Remediator(s, im, executor, notifier), executor
 
 
@@ -76,16 +77,15 @@ def test_requests_are_built_only_for_the_allowlist():
 def test_the_two_requests():
     sync = build_request("sync_app", "orders", namespace="incidentlens", argocd_namespace="argocd",
                          revision="main", now_iso="t", remediation_id=7)
-    assert sync.path == "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/orders"
-    assert sync.body["operation"]["sync"] == {"revision": "main"}
-    assert "remediation #7" in sync.body["operation"]["initiatedBy"]["username"]
+    assert (sync.api, sync.method, sync.path) == ("argocd", "POST", "/api/v1/applications/orders/sync")
+    assert sync.body == {"appNamespace": "argocd", "revision": "main", "prune": False, "dryRun": False}
     restart = build_request("restart_deployment", "inventory", namespace="incidentlens",
                             argocd_namespace="argocd", revision=None, now_iso="2026-12-10T10:00:00+00:00",
                             remediation_id=8)
     assert restart.path == "/apis/apps/v1/namespaces/incidentlens/deployments/inventory"
     assert restart.body == {"spec": {"template": {"metadata": {"annotations": {
         "kubectl.kubernetes.io/restartedAt": "2026-12-10T10:00:00+00:00"}}}}}
-    assert {sync.method, restart.method} == {"PATCH"}
+    assert (restart.api, restart.method) == ("kubernetes", "PATCH")
 
 
 # ------------------------------------------------------------------ pre-checks
@@ -182,9 +182,10 @@ def test_dry_run_checks_and_reports_but_changes_nothing():
     r = world.remediations[0]
     assert r["status"] == "dry_run" and "Nothing was changed" in r["outcome_summary"]
     assert r["outcome"]["mode"] == "dry-run"
-    assert r["outcome"]["request"]["path"].endswith("/applications/orders")
+    assert r["outcome"]["request"]["path"] == "/api/v1/applications/orders/sync"
     assert all(c["ok"] for c in r["outcome"]["prechecks"])
     assert world.sent("PATCH") == [] and world.sent("POST", "kube") == [] and world.sent("DELETE", "kube") == []
+    assert [q for q in world.requests if q.url.host == "argocd"] == []
     assert "dry run" in world.discord[-1]["content"]
 
 
@@ -206,7 +207,7 @@ def test_a_failed_precheck_refuses_even_in_dry_run():
 
 
 # ------------------------------------------------------------------ execute (switched on in C4b)
-def test_execute_sends_one_patch_and_verifies_recovery():
+def test_execute_sync_asks_argocd_once_and_verifies_recovery():
     world = World()
     world.add_remediation()
     remediator, _ = build(world, remediation_mode="execute")
@@ -216,11 +217,11 @@ def test_execute_sends_one_patch_and_verifies_recovery():
     r = world.remediations[0]
     assert r["status"] == "succeeded", r["outcome_summary"]
     assert r["outcome"]["verification"]["ok"]
-    patches = world.sent("PATCH")
-    assert len(patches) == 1
-    assert patches[0].url.path == "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/orders"
-    assert patches[0].headers["Content-Type"] == "application/merge-patch+json"
-    assert json.loads(patches[0].content)["operation"]["sync"]["revision"] == "main"
+    [sync] = world.sent("POST", "argocd")
+    assert sync.url.path == "/api/v1/applications/orders/sync"
+    assert json.loads(sync.content) == {"appNamespace": "argocd", "revision": "main",
+                                        "prune": False, "dryRun": False}
+    assert world.sent("PATCH") == []           # never a write to the Application through Kubernetes
     assert world.discord[-1]["content"].startswith("✅")
 
 
@@ -237,16 +238,66 @@ def test_a_restart_patches_only_the_deployment():
     assert patch.url.path == "/apis/apps/v1/namespaces/incidentlens/deployments/inventory"
 
 
-def test_forbidden_by_the_role_is_a_clear_failure():
+def test_forbidden_by_the_role_or_policy_is_a_clear_failure():
     world = World()
     world.patch_status = 403
+    world.pods = {}
+    world.add_remediation(action="restart_deployment", target="inventory")
+    remediator, _ = build(world, remediation_mode="execute")
+
+    run(remediator.run_once())
+
+    r = world.remediations[0]
+    assert r["status"] == "failed" and "HTTP 403" in r["outcome_summary"]
+    assert "Role or the admission policy" in r["outcome_summary"]
+
+
+def test_forbidden_by_the_argocd_account_is_a_clear_failure():
+    world = World()
+    world.argocd_status = 403
     world.add_remediation()
     remediator, _ = build(world, remediation_mode="execute")
 
     run(remediator.run_once())
 
     r = world.remediations[0]
-    assert r["status"] == "failed" and "HTTP 403" in r["outcome_summary"] and "Role" in r["outcome_summary"]
+    assert r["status"] == "failed" and "Argo CD account does not allow it" in r["outcome_summary"]
+
+
+def test_an_invalid_argocd_token_is_a_clear_failure():
+    world = World()
+    world.add_remediation()
+    remediator, _ = build(world, remediation_mode="execute", argocd_token="wrong-token-0123456789")
+
+    run(remediator.run_once())
+
+    r = world.remediations[0]
+    assert r["status"] == "failed" and "invalid or expired" in r["outcome_summary"]
+
+
+def test_without_an_argocd_token_a_sync_is_refused_before_anything_is_sent():
+    world = World()
+    world.add_remediation()
+    remediator, _ = build(world, remediation_mode="execute", argocd_token=None)
+
+    run(remediator.run_once())
+
+    r = world.remediations[0]
+    assert r["status"] == "refused" and "argocd_account" in r["outcome_summary"]
+    assert world.sent("POST", "argocd") == [] and world.sent("PATCH") == []
+
+
+def test_a_dry_run_does_not_need_the_argocd_token():
+    world = World()
+    world.add_remediation()
+    remediator, _ = build(world, argocd_token=None)
+
+    run(remediator.run_once())
+
+    r = world.remediations[0]
+    assert r["status"] == "dry_run"
+    assert r["outcome"]["request"]["api"] == "argocd"
+    assert world.sent("POST", "argocd") == []
 
 
 def test_no_recovery_means_failed_and_no_second_attempt():
@@ -259,7 +310,8 @@ def test_no_recovery_means_failed_and_no_second_attempt():
 
     r = world.remediations[0]
     assert r["status"] == "failed" and "A person should look now" in r["outcome_summary"]
-    assert len(world.sent("PATCH")) == 1        # no retry, no rollback
+    assert len(world.sent("POST", "argocd")) == 1     # no retry, no rollback
+    assert world.sent("PATCH") == []
 
 
 # ------------------------------------------------------------------ claims and errors
@@ -360,7 +412,58 @@ def test_one_bad_incident_does_not_stop_the_round():
 
 
 # ------------------------------------------------------------------ the safety net
-def test_only_get_and_allowlisted_patches_reach_kubernetes():
+@pytest.mark.parametrize("action,target", [("sync_app", "orders"), ("restart_deployment", "payments")])
+def test_only_reads_and_the_one_allowlisted_request_are_sent(action, target):
+    world = World()
+    world.pods = {}
+    world.add_remediation(action=action, target=target)
+    remediator, _ = build(world, remediation_mode="execute")
+    run(remediator.run_once())
+    assert world.remediations[0]["status"] == "succeeded", world.remediations[0]["outcome_summary"]
+
+    writes = []
+    for request in world.requests:
+        if request.url.host == "kube":
+            assert request.method in ("GET", "PATCH")
+            if request.method == "PATCH":
+                writes.append(request)
+                assert request.url.path == actions.deployment_path("incidentlens", target)
+                body = json.loads(request.content)
+                annotations = body["spec"]["template"]["metadata"]["annotations"]
+                assert list(annotations) == [actions.RESTART_ANNOTATION]     # nothing else
+                assert body == {"spec": {"template": {"metadata": {"annotations": annotations}}}}
+        if request.url.host == "argocd":
+            writes.append(request)
+            assert request.method == "POST" and request.url.path == actions.sync_path(target)
+    assert len(writes) == 1                  # exactly one write, to the right API
+
+
+def test_clients_refuse_requests_meant_for_the_other_api():
+    s = settings()
+    world = World()
+    sync = build_request("sync_app", "orders", namespace="incidentlens", argocd_namespace="argocd",
+                         revision="main", now_iso="t", remediation_id=1)
+    restart = build_request("restart_deployment", "orders", namespace="incidentlens",
+                            argocd_namespace="argocd", revision=None, now_iso="t", remediation_id=1)
+    with pytest.raises(ValueError):
+        run(Kube(world.kube_client(), s).send(sync))
+    with pytest.raises(ValueError):
+        run(ArgoCD(world.argocd_client(), s).send(restart))
+    assert world.requests == []
+
+
+def test_the_http_client_does_not_log_request_urls():
+    """httpx2 logs each request URL at INFO, and the Discord webhook URL IS a secret."""
+    import logging
+    from app.logging_config import setup_logging
+    setup_logging("DEBUG", "json", "remediator")
+    assert logging.getLogger("httpx2").getEffectiveLevel() >= logging.WARNING
+
+
+def test_tokens_never_appear_in_reports_logs_or_discord(caplog):
+    from app.logging_config import setup_logging
+    setup_logging("DEBUG", "json", "remediator")                  # the production logging configuration
+    caplog.set_level("DEBUG", logger="app")
     world = World()
     world.add_remediation(rid=1)
     world.add_remediation(rid=2, action="restart_deployment", target="payments")
@@ -368,14 +471,24 @@ def test_only_get_and_allowlisted_patches_reach_kubernetes():
     remediator, _ = build(world, remediation_mode="execute", target_cooldown_minutes=0)
     run(remediator.run_once())
 
-    allowed_patch_paths = {actions.application_path("argocd", t) for t in actions.TARGETS} | \
-                          {actions.deployment_path("incidentlens", t) for t in actions.TARGETS}
-    for request in world.requests:
-        if request.url.host != "kube":
-            continue
-        assert request.method in ("GET", "PATCH")
-        if request.method == "PATCH":
-            assert request.url.path in allowed_patch_paths
+    stored = json.dumps([r.get("outcome") for r in world.remediations]) + \
+        json.dumps([r.get("outcome_summary") for r in world.remediations])
+    for secret in (ARGO_TOKEN, TOKEN, DISCORD):
+        assert secret not in stored
+        assert secret not in caplog.text
+        assert secret not in json.dumps(world.discord)
+
+
+def test_no_ai_in_the_execution_path():
+    """The remediator acts only on fixed rules: no LLM client, no investigator code."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    requirements = (root / "requirements.txt").read_text().lower()
+    for package in ("anthropic", "openai", "langgraph", "langchain"):
+        assert package not in requirements
+    for source in (root / "app").glob("*.py"):
+        text = source.read_text(encoding="utf-8").lower()
+        assert "import anthropic" not in text and "app.llm" not in text and "langgraph" not in text
 
 
 def test_the_http_api_cannot_trigger_an_action():
@@ -385,6 +498,7 @@ def test_the_http_api_cannot_trigger_an_action():
     with TestClient(app) as client:
         catalogue = client.get("/actions").json()
     assert catalogue["mode"] in ("dry-run", "execute")
+    assert set(catalogue) == {"mode", "argocd_account_configured", "allowlist", "suggestions"}
     assert catalogue["allowlist"]["sync_app"] == ["inventory", "orders", "payments"]
 
 

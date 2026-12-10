@@ -1,9 +1,14 @@
 # Remediator (C4, Phase 6.2): carries out APPROVED remediations. Guide: docs/remediation.md
 # Image: built and pushed to GHCR by CI (.github/workflows/ci.yaml, docs/ci-cd.md).
 #
-# C4a: DRY RUN. Approved remediations are claimed, pre-checked and reported ("dry_run"), and
-# the Role below can only READ: even a bug could not change the cluster. C4b switches on
-# execution (REMEDIATION_MODE and `patch` on exactly these objects) after a separate review.
+# DRY RUN (C4a, C4b-1): approved remediations are claimed, pre-checked and reported
+# ("dry_run"); nothing is sent. Since C4b-1 the permissions for real execution exist, each with
+# a second, independent guard (docs/remediation.md, "Permissions"):
+#   restart_deployment: `patch` on the three Deployments below, AND the admission policy
+#       deploy/policies/remediator-restart-only.yaml (only the restartedAt annotation).
+#   sync_app: the Argo CD account `remediator`, which may only SYNC the three apps
+#       (deploy/argocd/argocd-values.yaml); Applications stay read-only here.
+# Execution itself (REMEDIATION_MODE: "execute") is C4b-2: separately approved, CI refuses it.
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-remediator
   tag: "sha-dba3913"
@@ -17,6 +22,7 @@ env:
   INCIDENT_MANAGER_URL: "http://incident-manager:8004"
   TARGET_NAMESPACE: "incidentlens"
   ARGOCD_NAMESPACE: "argocd"
+  ARGOCD_URL: "http://argocd-server.argocd.svc"
   # dry-run: check and report only (CI refuses anything else here until C4b is approved).
   REMEDIATION_MODE: "dry-run"
   # Propose a fix for new RCA reports whose cause has one (app/actions.py). A person approves.
@@ -30,6 +36,12 @@ secretEnv:
     secretName: remediator-token
     key: token
     optional: true
+  # The Argo CD account `remediator`'s API token (sync-only, three apps). Hand-made Secret
+  # (docs/remediation.md, "Setup"); never in Git. Optional: without it sync_app is refused.
+  ARGOCD_TOKEN:
+    secretName: remediator-argocd-token
+    key: token
+    optional: true
   # The investigator's Discord channel and Secret (docs/investigator.md, "Discord messages").
   DISCORD_WEBHOOK_URL:
     secretName: investigator-discord
@@ -40,15 +52,17 @@ serviceAccount:
   create: true
   automountToken: true
 
-# READ-ONLY in C4a. `resourceNames` pins each rule to the allowlisted objects: the remediator
-# cannot even read other Deployments or Applications. Never here (CI checks): secrets, exec,
-# delete, create, wildcards. Pods have random names, so they can only be listed (read).
+# `resourceNames` pins each rule to the allowlisted objects: the remediator cannot even read
+# other Deployments or Applications. `patch` (C4b-1) exists only on the three Deployments, and
+# the admission policy limits it to the restart annotation. Pods have random names, so they
+# can only be listed (read). CI (scripts/ci/check-remediation-rbac.py) refuses anything more:
+# no write on any other resource, no Secrets, exec, delete, create or wildcards.
 rbac:
   rules:
     - apiGroups: ["apps"]
       resources: ["deployments"]
       resourceNames: ["orders", "payments", "inventory"]
-      verbs: ["get"]
+      verbs: ["get", "patch"]
     - apiGroups: [""]
       resources: ["pods"]
       verbs: ["list"]

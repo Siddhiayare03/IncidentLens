@@ -45,6 +45,7 @@ $OptionalSecrets = @{
         'investigator-discord'       = "no automatic Discord messages (docs/investigator.md, 'Discord messages')"
         'remediator-token'           = "no remediation proposals or dry runs (docs/remediation.md, 'Setup')"
         'remediation-approval-token' = "nobody can approve a remediation (docs/remediation.md, 'Setup')"
+        'remediator-argocd-token'    = "sync_app can't run in execute mode (docs/remediation.md, 'Setup')"
     }
 }
 $RequiredSecrets = [ordered]@{
@@ -295,12 +296,18 @@ Invoke-Check 'remediator' {
     $found = & kubectl --context $Context -n incidentlens get deployment remediator --ignore-not-found -o name 2>&1
     if ($LASTEXITCODE -ne 0) { throw "kubectl get deployment remediator failed: $found" }
     if (-not $found) { Add-Result 'remediator' 'WARN' 'not deployed yet (docs/remediation.md, "Setup")'; return }
-    $h = Get-ServiceApi 'incidentlens' 'remediator' 8006 '/health'
+    # C4b: the Role may patch the three Deployments; the admission policy is what limits that
+    # to the restart annotation. Without it the permission would be unguarded.
+    $policy = & kubectl --context $Context get validatingadmissionpolicybinding incidentlens-remediator-restart-only --ignore-not-found -o name 2>&1
+    if (-not $policy) { Add-Result 'remediator' 'FAIL' 'admission policy incidentlens-remediator-restart-only is missing: kubectl apply -f deploy/policies/remediator-restart-only.yaml' }
+    else { Add-Result 'remediator' 'PASS' 'admission policy active: the remediator may only change the restart annotation' }
     $d = Get-Kube deployment remediator -n incidentlens
+    if ($d.spec.replicas -eq 0) { Add-Result 'remediator' 'WARN' 'scaled to 0 (emergency stop?): resume with remediate.ps1 -ResumeRemediator'; return }
+    $h = Get-ServiceApi 'incidentlens' 'remediator' 8006 '/health'
     $mode = ($d.spec.template.spec.containers[0].env | Where-Object { $_.name -eq 'REMEDIATION_MODE' }).value
     if (-not $mode) { $mode = 'dry-run' }   # the service's default
     if ($h.status -ne 'ok') { Add-Result 'remediator' 'FAIL' "health: $($h.status)" }
-    elseif ($mode -ne 'dry-run') { Add-Result 'remediator' 'FAIL' "REMEDIATION_MODE=$mode - execution is not approved yet (C4b)" }
+    elseif ($mode -ne 'dry-run') { Add-Result 'remediator' 'FAIL' "REMEDIATION_MODE=$mode - execution is not approved (C4b-2); go back to dry-run" }
     else { Add-Result 'remediator' 'PASS' "v$($h.version), REMEDIATION_MODE=dry-run (approved fixes are checked and reported, never applied)" }
 }
 

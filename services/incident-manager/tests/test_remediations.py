@@ -163,6 +163,30 @@ def test_a_rejected_remediation_stays_rejected(client, incident_id):
     assert claim(client, rid).status_code == 409
 
 
+def test_an_approval_can_be_withdrawn_before_the_remediator_starts(client, incident_id):
+    rid = approved(client, incident_id)
+    withdrawn = client.post(f"/remediations/{rid}/reject",
+                            json={"approver": "siddhi", "comment": "emergency stop"}, headers=PERSON)
+    assert withdrawn.status_code == 200 and withdrawn.json()["status"] == "rejected"
+    steps = [(a["step"], a["message"]) for a in withdrawn.json()["audit"]]
+    assert steps[-1] == ("rejected", "approval withdrawn by siddhi: emergency stop")
+    assert ("approved", "approved by siddhi") in [(s, m.split(":")[0]) for s, m in steps]  # history kept
+    assert claim(client, rid).status_code == 409          # the remediator can't start it any more
+
+
+def test_a_running_remediation_cannot_be_rejected(client, incident_id):
+    rid = approved(client, incident_id)
+    claim(client, rid)
+    refused = client.post(f"/remediations/{rid}/reject", json={"approver": "siddhi"}, headers=PERSON)
+    assert refused.status_code == 409 and "not yet started" in refused.json()["detail"]
+
+
+def test_the_remediator_cannot_withdraw_an_approval(client, incident_id):
+    rid = approved(client, incident_id)
+    response = client.post(f"/remediations/{rid}/reject", json={"approver": "siddhi"}, headers=REMEDIATOR)
+    assert response.status_code == 401
+
+
 def test_no_duplicate_in_progress(client, incident_id):
     assert propose(client, incident_id).status_code == 201
     duplicate = propose(client, incident_id)
