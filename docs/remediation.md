@@ -623,7 +623,31 @@ now unrolls it. Checked with `-List` (nothing waiting) and `-List -All` (#2 and 
   reported the exception's type name. Fixed in remediator 0.2.1: a token that is not a JWT is
   ignored with a warning that never contains the value, `/actions` and the preflight show
   `argocd_token_rejected`, and the helper is now defined before the token is copied.
-  The live token tests are pending until the Secret holds a real token.
+- **Argo CD token, live** (from inside the remediator pod; status codes only, no token printed):
+  - With the real token, every sync was refused (403), also on orders, payments and inventory:
+    Argo CD v3.6 checks `get` before `sync`. Everything that should be denied was denied.
+  - **An account can always create a token for itself** (Argo CD allows it; RBAC can't stop
+    it). The test token asked for 60 s and has expired, but the start of it (header and claims,
+    not the signature) was printed in the session. Since then, tests never print response bodies.
+  - Fix, applied as Argo CD Helm revision 5 (the live values matched `main` before, and the
+    branch file after): `get` added on the three apps, and the account **disabled** by default
+    ([The Argo CD account: disabled by default](#the-argo-cd-account-disabled-by-default)).
+- **After revision 5, account disabled:** the existing token is rejected for get, sync and
+  list, and so is creating a new token (401 "account remediator is disabled").
+- **Account enabled for the test only** (`argocd-account.ps1 -During`, which disabled it again
+  afterwards; `-Status` and the preflight confirmed it):
+  - `get` and a dry-run sync (`main`) work on orders, payments and inventory, and listing apps
+    shows exactly those three.
+  - `get` and sync are denied (403) on the other 7 apps, and so is changing orders. Projects,
+    repositories, clusters and ApplicationSets list empty.
+  - **A sync can name another Git revision:** a dry-run sync of orders to the older commit
+    `83103dc` was accepted. Nothing was applied: the apps stayed Synced at `7544e21` with the
+    same images and deploy history. Argo CD has a setting that would require the `override`
+    permission for this (`application.sync.requireOverridePrivilegeForRevisionSync`). It is not
+    set yet: a separate decision.
+  - **Rollback:** RBAC allows it, but Argo CD refuses it while auto-sync is on ("rollback
+    cannot be initiated when auto-sync is enabled"). The test asked for a history entry that
+    doesn't exist, so nothing could be rolled back.
 - **Emergency stop**, with test incident `993b65c1` (manual, inventory, sev4) and proposal #3,
   `restart_deployment` on inventory:
   1. `-EmergencyStop`: the remediator went to 0 pods, auto-sync was turned off on
