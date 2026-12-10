@@ -4,12 +4,11 @@ IncidentLens can now **propose** a fix for an incident, let **a person approve o
 and then have a separate service, the **remediator**, carry it out. Every step is recorded
 in an audit log that cannot be edited.
 
-> **Status: C4b-1, still a dry run.** An approved remediation is claimed, pre-checked and
-> reported as `dry_run`, together with the exact request it *would* send. Nothing in the cluster
-> changes. The permissions for real execution now exist, each with a second, independent guard
-> ([Permissions](#permissions)), but `REMEDIATION_MODE` stays `dry-run`, and CI refuses
-> `execute`. Switching it on is C4b-2, which needs its own approval
-> ([C4b](#c4b-switching-on-execution)).
+> **Status: C4b-2 live-test window (2026-12-11).** `REMEDIATION_MODE` is `execute` only for
+> the two approved live tests: an approved remediation is claimed, pre-checked and **carried
+> out**, then recovery is verified. Every action still needs a person's approval, and each
+> write has two independent guards ([Permissions](#permissions)). Afterwards Stage D returns to
+> `dry-run` and CI refuses `execute` again ([C4b](#c4b-switching-on-execution)).
 
 ## Contents
 
@@ -688,10 +687,20 @@ Approved decisions (2026-12-10):
 | Step | What | Status |
 |---|---|---|
 | C4b-1 | The permissions and their guards ([Permissions](#permissions)), the Argo CD API client, CI checks, emergency stop, withdrawing approvals. `REMEDIATION_MODE` stays `dry-run` | Done (this page) |
-| C4b-2 | `REMEDIATION_MODE: "execute"` (CI then allows it) | Needs separate approval |
-| Test 1 | Inventory rolling restart through an approved proposal: recovery time, failed requests during the restart, audit, Discord | Needs approval before it runs |
-| Test 2 | Orders bad-image drill: the RCA proposes `sync_app`, a person approves, Argo CD restores the Git image | Needs approval before it runs |
-| Back to dry-run | `REMEDIATION_MODE: "dry-run"`, then verify that nothing can execute | After both tests |
+| C4b-2 Stage A | Open the execute window: `REMEDIATION_MODE: "execute"`, the CI guard only warns, `remediate.ps1 -Wait` | Approved 2026-12-11 (this PR) |
+| Stage B: test 1 | Inventory rolling restart through an approved proposal: recovery time, 5xx during the restart, audit, Discord. Argo CD account stays disabled | Needs approval before it runs |
+| Stage C: test 2 | Orders bad-image drill: the RCA proposes `sync_app`, a person approves, Argo CD restores the Git image. Account enabled only inside `argocd-account.ps1 -During { remediate.ps1 -Wait <id> }` | Needs approval before it runs |
+| Stage D: back to dry-run | `REMEDIATION_MODE: "dry-run"`, CI refuses `execute` again, verify that nothing can execute | Right after test 2 (also if a test fails) |
+
+Approved for C4b-2 (2026-12-11): the window opens and closes through Git PRs (not by hand);
+test 2 uses the automatic proposal from the RCA (a manual one only if none appears within
+10 minutes); the test 1 incident is excluded from statistics, the test 2 drill incident is kept.
+
+**While the window is open:** every action still needs a person's approval (approvals expire
+after 15 min), with the same pre-checks, cooldown (10 min per target), hourly limit (5),
+admission policy and Argo CD settings. Automatic proposals for a real incident wait for an
+approval too. The preflight reports **FAIL** ("execution is not approved") on purpose: a
+reminder that this is not the normal state. To stop at once: `remediate.ps1 -EmergencyStop`.
 
 ## Troubleshooting
 

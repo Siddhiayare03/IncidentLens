@@ -17,6 +17,10 @@
 
     -Reject also withdraws an APPROVED remediation that the remediator hasn't started yet.
 
+    -Wait <id> [-TimeoutMinutes 30] waits until the remediation ends (also while it still waits
+    for an approval), then prints the result. Exit code 0 only for `succeeded`. Used inside
+    argocd-account.ps1 -During { ... } so the Argo CD account is enabled only for that one run.
+
     EMERGENCY STOP (docs/remediation.md, "Emergency stop"):
       -EmergencyStop     pauses Argo CD (root app + remediator app, so self-heal can't undo it),
                          scales the remediator to 0 pods, disables its Argo CD account, and lists
@@ -59,6 +63,8 @@ param(
     [Parameter(ParameterSetName = 'EmergencyStop', Mandatory)][switch]$EmergencyStop,
     [Parameter(ParameterSetName = 'Resume', Mandatory)][switch]$ResumeRemediator,
     [Parameter(ParameterSetName = 'Resume')][switch]$Force,
+    [Parameter(ParameterSetName = 'Wait', Mandatory)][int]$Wait,
+    [Parameter(ParameterSetName = 'Wait')][ValidateRange(1, 120)][int]$TimeoutMinutes = 30,
     [int]$LocalPort = 18004
 )
 
@@ -211,6 +217,22 @@ try {
             $done = Invoke-Api POST "/remediations/$Reject/reject" @{ approver = $Approver; comment = $Comment } -WithToken
             $what = if ($done.audit[-1].message -like 'approval withdrawn*') { 'Approval withdrawn for' } else { 'Rejected' }
             Write-Host "$what #$($done.id)." -ForegroundColor Yellow
+        }
+        'Wait' {
+            # Waits until the remediation ends (also while it still waits for an approval) and
+            # prints the result. Exit code 0 only for `succeeded`.
+            $final = 'succeeded', 'failed', 'refused', 'dry_run', 'rejected', 'expired'
+            $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
+            $last = ''
+            while ($true) {
+                $r = Invoke-Api GET "/remediations/$Wait"
+                if ($r.status -ne $last) { Write-Host ("{0:HH:mm:ss}  #{1} is {2}" -f (Get-Date), $Wait, $r.status); $last = $r.status }
+                if ($r.status -in $final) { break }
+                if ((Get-Date) -gt $deadline) { throw "#$Wait is still $($r.status) after $TimeoutMinutes min (it keeps going; follow it with -Show $Wait)" }
+                Start-Sleep -Seconds 5
+            }
+            Format-Remediation $r
+            if ($r.status -ne 'succeeded') { exit 1 }
         }
         'Propose' {
             $body = @{ action = $Action; target = $Target; reason = $Reason; actor = $Actor }
