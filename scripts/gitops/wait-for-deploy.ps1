@@ -111,6 +111,10 @@ while ($true) {
     }
 
     foreach ($svc in $Services) {
+        # On a new cluster the Deployment appears only once Argo CD has synced its app: wait for it.
+        $found = & kubectl --context $Context -n incidentlens get deployment $svc --ignore-not-found -o name 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "kubectl get deployment $svc failed: $found" }
+        if (-not $found) { $lagging.Add("$svc not created yet"); continue }
         $d = Get-Kube deployment $svc -n incidentlens
         $tag = ($d.spec.template.spec.containers[0].image -split ':')[-1]
         $s = $d.status

@@ -94,8 +94,11 @@ The data source is defined in `kube-prometheus-stack-values.yaml`, so re-run the
 
 ```powershell
 helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version 94.4.1 -n monitoring -f deploy/monitoring/kube-prometheus-stack-values.yaml --kube-context kind-incidentlens --wait --timeout 10m
-helm upgrade --install incidentlens-monitoring deploy/helm/incidentlens-monitoring -n monitoring --kube-context kind-incidentlens --wait
 ```
+
+> **Since Milestone 3.3, Argo CD deploys `incidentlens-monitoring` and the services from Git**
+> ([gitops.md](gitops.md)). Don't install them with Helm: a Helm release would fight Argo CD over
+> the same objects. On a new cluster, follow [rebuild.md](rebuild.md).
 
 ### Check it worked
 

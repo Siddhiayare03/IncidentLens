@@ -236,11 +236,54 @@ The data lives on the kind node's disk. Deleting the cluster (`kind delete clust
 A manual backup, written to your PC:
 
 ```powershell
-kubectl --context kind-incidentlens -n incidentlens exec postgres-0 -- pg_dump -U postgres -Fc incidents > incidents.dump
-kubectl --context kind-incidentlens -n incidentlens exec postgres-0 -- pg_dump -U postgres -Fc orders > orders.dump
+kubectl --context kind-incidentlens -n incidentlens exec postgres-0 -c postgres -- pg_dump -U postgres -Fc incidents > incidents.dump
+kubectl --context kind-incidentlens -n incidentlens exec postgres-0 -c postgres -- pg_dump -U postgres -Fc orders > orders.dump
 ```
 
 > Use PowerShell 7.4 or later (`pwsh`) for this: Windows PowerShell 5.1's `>` converts the binary dump to text and breaks it.
+
+Keep the files **outside** the repository folder (they hold incident data). Check that a dump
+is complete without restoring anything: `pg_restore --list` reads its table of contents.
+
+```powershell
+Get-Content incidents.dump -AsByteStream -Raw | kubectl --context kind-incidentlens -n incidentlens exec -i postgres-0 -c postgres -- pg_restore --list | Select-String 'TABLE DATA'
+# expected for incidents: 7 tables (alembic_version, incident_alerts, incident_events, incidents,
+#   rca_reports, remediation_audit, remediations)
+```
+
+### Restore
+
+Tested in the C5-5 rebuild test: the backup of the main cluster restored into a new cluster
+gave the same 23 incidents, 13 RCA reports and 21 audit rows, and the same statistics.
+`$Ctx` is the cluster to restore into ([rebuild.md](rebuild.md#the-cluster-name)).
+
+```powershell
+# 1. Stop the only writer of the incidents database. Pause Argo CD first (root app, then the
+#    app), or self-heal would start incident-manager again (gitops.md, "Pause an app").
+kubectl --context $Ctx -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/pause-sync.yaml
+kubectl --context $Ctx -n argocd patch application incident-manager --type merge --patch-file deploy/argocd/pause-sync.yaml
+kubectl --context $Ctx -n incidentlens scale deployment incident-manager --replicas=0
+
+# 2. Replace the database's contents with the backup, all or nothing.
+Get-Content incidents.dump -AsByteStream -Raw | kubectl --context $Ctx -n incidentlens exec -i postgres-0 -c postgres -- pg_restore -U postgres -d incidents --clean --if-exists --single-transaction
+
+# 3. Resume Argo CD: it switches auto-sync back on and starts incident-manager again.
+kubectl --context $Ctx apply -f deploy/argocd/root-app.yaml
+kubectl --context $Ctx -n argocd patch application incidentlens-root --type merge --patch-file deploy/argocd/sync-now.yaml
+
+# 4. Check.
+kubectl --context $Ctx -n incidentlens exec postgres-0 -c postgres -- psql -U postgres -d incidents -tAc "select count(*) from incidents"
+```
+
+- `--clean --if-exists` drops the tables that are there first (a new cluster already has empty
+  ones, created by incident-manager's migrations); `--single-transaction` means a failure
+  changes nothing.
+- The tables keep their owner `incident_manager`: the role exists in every cluster (Postgres'
+  first-start script creates it), so no ownership options are needed.
+- Resume with the **root app** (step 3), not `sync-now.yaml` on incident-manager alone: that
+  syncs once but leaves auto-sync off, with incident-manager still at 0 replicas (found in C5-5).
+- The `orders` database works the same way, with `deployment orders` and the `orders` app;
+  that one was not tested.
 
 Automated backups (for example to S3) belong to the AWS phase.
 
