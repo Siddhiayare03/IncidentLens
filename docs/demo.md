@@ -71,7 +71,7 @@ If the alert is slower than usual, stretch step 3; nothing later depends on the 
 
 ### 1. The system (0:00)
 
-Show the last preflight output and the Argo CD tiles (10 apps, all **Synced** and **Healthy**).
+Show the last preflight output and the Argo CD tiles (11 apps, all **Synced** and **Healthy**).
 
 > *Say:* five Python services run on Kubernetes: three business services (orders, payments,
 > inventory) and two SRE services: incident-manager records incidents, the investigator analyses
@@ -196,7 +196,7 @@ auto-resolves the incident once all its alerts have cleared:
 Expected timeline: `created`, `alert_firing`, `rca_attached` (actor `investigator`; a second
 one if you re-ran it by hand),
 `status_changed` (acknowledged, actor `demo`), `note`, `alert_resolved`,
-`status_changed Auto-resolved: all alerts cleared`. Argo CD shows all 10 apps Synced again.
+`status_changed Auto-resolved: all alerts cleared`. Argo CD shows all 11 apps Synced again.
 
 ### 8. Learning (12:30)
 
@@ -288,5 +288,5 @@ Said openly in the demo; each is a deliberate choice, not an oversight.
 | Automation | Every new incident is investigated automatically, and the summary is posted to Discord (5.4) | Re-investigating when new alerts join an incident |
 | Remediation | A person fixes the problem | Allowlisted actions with approval, audit log and recovery check (Phase 6) |
 | Evaluation | Scored on 11 drills and incidents by hand ([investigator.md](investigator.md#measured-2026-12-09-kind-cluster)) | A labelled evaluation set with accuracy and false-positive rates (Phase 6) |
-| Network | A NetworkPolicy protects only PostgreSQL | Policies for every service |
+| Network | Every pod in `incidentlens` refuses incoming connections except the ones listed in [network.md](network.md) (C5-3). Outgoing traffic is not restricted | Egress rules (e.g. only Discord and the monitoring tools may be reached) |
 | Cloud | Runs on a single-node kind cluster on one PC | Terraform for AWS was planned and is postponed (cost) |

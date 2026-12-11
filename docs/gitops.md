@@ -49,11 +49,12 @@ Measured on the first real run: see [the end of this page](#measured).
 | `deploy/argocd/apps/postgres.yaml` | PostgreSQL from the plain manifests in `deploy/postgres/` ([database.md](database.md)). The StatefulSet has `Prune=false`, so Argo CD never deletes the database |
 | `deploy/argocd/apps/incidentlens-monitoring.yaml` | Dashboards, alert rules and SLO rules chart, into `monitoring` |
 | `deploy/argocd/apps/traffic.yaml` | Synthetic traffic generator (`deploy/traffic/`, plain YAML), into `incidentlens` ([slo.md](slo.md)) |
+| `deploy/argocd/apps/network-policies.yaml` | The firewall rules between pods (`deploy/network/`, plain YAML), into `incidentlens` ([network.md](network.md)) |
 | `deploy/argocd/pause-sync.yaml` | Patch used to [pause an app](#pause-an-app-drills-incidents) |
 | `deploy/argocd/sync-now.yaml` | Patch that makes an app sync once, now (used to resume) |
 | `.github/workflows/ci.yaml` (job `deploy`) | Writes the new image tag into Git after each merge |
 
-**What Argo CD manages:** the 5 services (orders, payments, inventory, incident-manager, investigator), PostgreSQL, the traffic generator and `incidentlens-monitoring`. **What stays on Helm:** the monitoring tools themselves (kube-prometheus-stack, Loki, Alloy, Tempo) and Argo CD. Those are third-party, change rarely, and are installed once ([observability.md](observability.md), [logging.md](logging.md), [tracing.md](tracing.md)).
+**What Argo CD manages:** the 5 services (orders, payments, inventory, incident-manager, investigator), PostgreSQL, the traffic generator, the NetworkPolicies and `incidentlens-monitoring`. **What stays on Helm:** the monitoring tools themselves (kube-prometheus-stack, Loki, Alloy, Tempo) and Argo CD. Those are third-party, change rarely, and are installed once ([observability.md](observability.md), [logging.md](logging.md), [tracing.md](tracing.md)).
 
 ## Install (once per cluster)
 
@@ -199,7 +200,7 @@ Expected images: orders=sha-9f8e7d6, payments=sha-9f8e7d6, ...
 
 [   3s] waiting for: orders@e6dc1d1, payments@e6dc1d1, incident-manager image sha-ea79b6c
 [  20s] waiting for: payments@e6dc1d1, incident-manager rolling out
-[  37s] DEPLOYED: all 10 apps Synced/Healthy at 1a2b3c4; all 6 services run their Git image.
+[  37s] DEPLOYED: all 11 apps Synced/Healthy at 1a2b3c4; all 6 services run their Git image.
 ```
 
 `app@e6dc1d1` means the app is still at that (older) commit. The exit code is 0 when deployed and

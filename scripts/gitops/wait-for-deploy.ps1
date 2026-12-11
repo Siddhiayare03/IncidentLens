@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     "Deployed" means, for the target commit (default: the newest commit on GitHub's main):
-      1. all 10 Argo CD apps report that commit as their revision, and are Synced and Healthy;
+      1. all 11 Argo CD apps report that commit as their revision, and are Synced and Healthy;
       2. each service Deployment runs the image tag that deploy/helm/values/<service>.yaml has at
          that commit, and its rollout has finished (all replicas updated and ready).
     Checking the image as well matters: an app can show Synced/Healthy for a moment while the
@@ -43,7 +43,8 @@ $ErrorActionPreference = 'Stop'
 $Context = 'kind-incidentlens'
 $Repo = (Resolve-Path "$PSScriptRoot/../..").Path
 $Apps = @('incidentlens-root', 'orders', 'payments', 'inventory', 'incident-manager',
-          'investigator', 'remediator', 'postgres', 'traffic', 'incidentlens-monitoring')
+          'investigator', 'remediator', 'postgres', 'traffic', 'incidentlens-monitoring',
+          'network-policies')
 $Services = @('orders', 'payments', 'inventory', 'incident-manager', 'investigator', 'remediator')
 $PollSeconds = 15
 

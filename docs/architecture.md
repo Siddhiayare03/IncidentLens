@@ -234,6 +234,23 @@ Both always succeed today. In Phase 4, `/ready` will also check the database, so
 - **Notifications:** Alertmanager posts IncidentLens alerts to a Discord channel through a webhook ([notifications.md](notifications.md)).
 - Every deployment is a Git commit with a timestamp: the "recent deployments" evidence used in Phases 4–5.
 
+## Network policies (C5-3)
+
+Every pod in `incidentlens` refuses incoming connections from other pods unless a rule allows
+it (ingress default-deny). The allowed connections, deployed by Argo CD from `deploy/network/`:
+
+```
+ traffic-generator, loadtest-locust ──► orders :8001, payments :8002, inventory :8003
+ investigator, remediator ───────────► incident-manager :8004
+ Alertmanager (monitoring) ──────────► incident-manager :8004   (alert webhook)
+ Prometheus (monitoring) ────────────► every service's /metrics
+ incident-manager, orders ───────────► postgres :5432           (deploy/postgres/)
+ anything else ──────────────────────✗
+```
+
+Health probes, the API server's service proxy and `kubectl port-forward` are not affected;
+outgoing traffic is not restricted. See [network.md](network.md).
+
 ## Data design notes
 
 - **IDs** for orders, payments and incidents are random UUIDs, created by the service.

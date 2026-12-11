@@ -1,0 +1,19 @@
+# NetworkPolicies for the incidentlens namespace (deploy/network/): ingress default-deny plus explicit allows. See docs/network.md.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: network-policies
+  namespace: argocd
+spec:
+  project: incidentlens
+  source:
+    repoURL: https://github.com/Siddhiayare03/IncidentLens.git
+    targetRevision: main
+    path: deploy/network            # plain NetworkPolicy YAML
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: incidentlens
+  syncPolicy:
+    automated:
+      prune: true      # policies removed from deploy/network/ are deleted
+      selfHeal: true   # manual changes in the cluster are undone
