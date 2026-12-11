@@ -1,0 +1,42 @@
+# orders (8001), payments (8002), inventory (8003): who may call them.
+#   - traffic-generator: the synthetic traffic that keeps the SLIs measurable (deploy/traffic/);
+#   - loadtest-locust: the load-test Job, only while a load test runs (deploy/loadtest/);
+#   - Prometheus (monitoring namespace): scrapes /metrics on the same port.
+# The three services don't call each other, so they don't allow each other.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: business-services
+  labels:
+    app.kubernetes.io/part-of: incidentlens
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["orders", "payments", "inventory"]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traffic-generator
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: loadtest-locust
+        # Both selectors in ONE entry = AND: pods named prometheus in the monitoring namespace.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8001
+        - protocol: TCP
+          port: 8002
+        - protocol: TCP
+          port: 8003

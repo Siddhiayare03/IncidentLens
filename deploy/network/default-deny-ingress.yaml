@@ -1,0 +1,24 @@
+# The base rule: NO pod in the incidentlens namespace accepts incoming connections from other
+# pods, unless another NetworkPolicy in this folder (or deploy/postgres/) allows it.
+#
+# How it works: `podSelector: {}` selects every pod in the namespace. A pod selected by any
+# Ingress policy only accepts what at least one policy allows; this one allows nothing, so the
+# other policies are the complete list of allowed connections (docs/network.md).
+#
+# Not affected (tested on kind, C5-3): Kubernetes health probes and the API server's service
+# proxy (they come from the node, which kindnet lets through), `kubectl port-forward`, and all
+# OUTGOING traffic (only Ingress is restricted).
+#
+# Sync wave 1: Argo CD applies the allow rules (wave 0) first, so there is no moment where
+# this rule is active without them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  labels:
+    app.kubernetes.io/part-of: incidentlens
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]

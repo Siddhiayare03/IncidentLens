@@ -1,0 +1,31 @@
+# investigator (8005) and remediator (8006): only Prometheus may connect (to scrape /metrics).
+# Nobody else calls them: both poll incident-manager themselves. The preflight reads their
+# /health through the API server's service proxy, which comes from the node and is not blocked.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: investigator-remediator
+  labels:
+    app.kubernetes.io/part-of: incidentlens
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["investigator", "remediator"]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8005
+        - protocol: TCP
+          port: 8006

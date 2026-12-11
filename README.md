@@ -59,9 +59,10 @@ IncidentLens/
 │   └── demo.md               The 15-minute end-to-end demo: preflight, drill, RCA, recovery, postmortem
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
-│   ├── argocd/               Argo CD settings, AppProject, root app, apps/ (services, postgres, monitoring, traffic)
+│   ├── argocd/               Argo CD settings, AppProject, root app, apps/ (services, postgres, monitoring, traffic, network policies)
 │   ├── postgres/             PostgreSQL StatefulSet (+ metrics exporter), Service, first-start script, provisioning Job, NetworkPolicy
 │   ├── traffic/              Synthetic traffic generator (keeps the SLIs measurable)
+│   ├── network/              NetworkPolicies: no pod accepts connections except the ones listed (docs/network.md)
 │   ├── chaos/                Chaos scenario resources (database connection hog Job), applied only during drills
 │   ├── loadtest/             Locust Job, applied only during load tests
 │   ├── helm/

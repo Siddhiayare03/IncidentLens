@@ -1,0 +1,43 @@
+# incident-manager (8004): who may call it.
+#   - investigator: reads incidents and posts RCA reports;
+#   - remediator: reads approved remediations and reports results;
+#   - Alertmanager (monitoring): the alert webhook (/webhooks/alertmanager);
+#   - Prometheus (monitoring): scrapes /metrics.
+# Scripts on your PC (remediate.ps1, chaos.ps1, run-eval.ps1) use `kubectl port-forward`,
+# which is not affected by NetworkPolicies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: incident-manager
+  labels:
+    app.kubernetes.io/part-of: incidentlens
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: incident-manager
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: investigator
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: remediator
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alertmanager
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8004
