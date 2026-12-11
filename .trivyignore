@@ -1,0 +1,6 @@
+# Accepted image findings that CI's vulnerability gate should skip (docs/ci-cd.md, "The
+# vulnerability gate"). The gate only fails on CRITICAL findings and on HIGH findings that
+# already have a fix, so a finding belongs here only if it HAS a fix that we can't take yet.
+# One finding per line, with an expiry date so it gets reviewed:
+#   CVE-YYYY-NNNNN exp:YYYY-MM-DD   # reason, who accepted it
+# Currently: none.

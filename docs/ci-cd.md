@@ -42,7 +42,7 @@ File: `.github/workflows/ci.yaml`. It runs on every push to `main`, every versio
 | **Helm charts** | No chaos switch (`CHAOS_*`) in `deploy/helm/values/`; no paid AI; the remediator stays in dry-run (execution needs a new approval) and its Role gets no dangerous permission ([remediation.md](remediation.md#security)); `helm lint` + `helm template` for both charts, with each service's values | [helm.md](helm.md), [chaos.md](chaos.md#safety-rules) |
 | **Alert rules (promtool)** | `promtool check rules` + `promtool test rules` for every file in the monitoring chart (alerts and [SLOs](slo.md)) | [alerts.md](alerts.md#test-the-rules-promtool) |
 | **Alertmanager config (amtool)** | Takes the Alertmanager section out of `kube-prometheus-stack-values.yaml`, runs `amtool check-config` and renders the Discord message for a sample firing and resolved alert (shown on the run's Summary page) | [notifications.md](notifications.md#change-the-message) |
-| **Docker image (orders / payments / inventory / incident-manager / investigator / remediator)** | Builds each image, scans it with Trivy, and (only on `main` and version tags) pushes it to GHCR. Runs after the checks above pass | `docker build services\orders` |
+| **Docker image (orders / payments / inventory / incident-manager / investigator / remediator)** | Builds each image (with Debian's security updates), scans it with Trivy (fails on CRITICAL or fixable HIGH), and (only on `main` and version tags) pushes it to GHCR. Runs after the checks above pass | `docker build services\orders` |
 | **Deploy (update image tags in Git)** | Only on `main`, after the images are pushed: sets `tag: "sha-<commit>"` in `deploy/helm/values/*.yaml` and pushes that commit as `github-actions[bot]`. Argo CD deploys it ([gitops.md](gitops.md)) | – |
 
 That is 16 jobs on a pull request (10 checks in parallel: 7 test jobs, Helm, alert rules, Alertmanager; then the 6 image jobs) and 17 on `main` (plus Deploy). A run takes about 2–3 minutes.
@@ -148,11 +148,45 @@ Until then, the cluster fails with `ImagePullBackOff` (403 / unauthorized).
 
 ### Vulnerability scan (Trivy)
 
-Each image job scans its image with [Trivy](https://trivy.dev) for known vulnerabilities (CVEs) rated HIGH or CRITICAL. The results appear on the run's **Summary** page (Actions → the run → scroll down), one table per service.
+Each image job scans its image with [Trivy](https://trivy.dev) for known vulnerabilities (CVEs) rated HIGH or CRITICAL. The full report appears on the run's **Summary** page (Actions → the run → scroll down), one table per service, including findings that have no fix yet.
 
-- The scan **reports only**: it doesn't fail the build. Many findings are in the base image (Debian packages) and have no fix yet. Rebuilding later picks up fixes as the `python:3.12-slim` image is updated.
 - Trivy runs from its official image with a pinned version (`aquasec/trivy:0.77.0`), not a third-party Action, to keep the pipeline's supply chain small.
 - Run the same scan on your PC: `docker run --rm -v //var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image --severity HIGH,CRITICAL ghcr.io/siddhiayare03/incidentlens-orders:0.5.0`
+
+### The vulnerability gate
+
+Since C5 (2026-12-11) the scan is also a **gate**. The image job fails on:
+- **any CRITICAL** finding, with or without a fix;
+- a **HIGH finding that already has a fix**.
+
+HIGH findings without a fix (Debian hasn't released one yet) are reported but don't fail the build: nothing can be done about them except wait.
+
+Why fixable findings never remain: every Dockerfile runs `apt-get upgrade` on top of the base image, so Debian's security updates are installed at build time. Measured on orders (2026-12-11): **56 HIGH → 47 HIGH, 0 CRITICAL**; the 9 removed were in glibc, OpenSSL and zstd, and all 47 left have no fix yet. The layer adds about 30 MB.
+
+**The weekly refresh.** CI builds with a layer cache. So that the cache can't keep old packages forever, CI passes the current ISO week as the build argument `SECURITY_UPDATES` (e.g. `2026-W50`): each new week rebuilds the security-updates layer (and the `pip install` layer after it).
+
+**Exceptions** go in `.trivyignore` at the repository root, one per line with an expiry date and a reason (`CVE-YYYY-NNNNN exp:YYYY-MM-DD  # reason`). Use one only for a finding that has a fix you can't take yet. Currently: none.
+
+Check an image the way the gate does:
+
+```powershell
+docker run --rm -v //var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image --severity CRITICAL --exit-code 1 <image>
+docker run --rm -v //var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image --severity HIGH --ignore-unfixed --exit-code 1 <image>
+```
+
+Exit code 0 means it passes. (On 2026-12-11 the deployed images without the upgrade step failed the second command; the new ones pass.)
+
+### The base image
+
+All six Dockerfiles start from `python:3.12-slim` **pinned by digest** (`@sha256:...`), so every build starts from exactly the same base image, and a change of base is a reviewed commit instead of a surprise.
+
+Update it (for example when the gate fails on a fix that only a new base image has):
+
+```powershell
+docker buildx imagetools inspect python:3.12-slim    # the "Digest:" line is the new value
+```
+
+Replace the digest in all six `services/*/Dockerfile` files in one pull request. CI then builds and scans all images from the new base.
 
 ### SBOM
 
@@ -221,6 +255,7 @@ gh run rerun --failed                # run only the failed jobs again
 | Alert rules | A rule changed and its test no longer matches | Run promtool as in [alerts.md](alerts.md#test-the-rules-promtool); read the `exp:` / `got:` lines |
 | Alertmanager config | A typo in the `alertmanager:` section or in `discord.tmpl` (e.g. `undefined receiver`, `function "..." not defined`) | Run the same checks locally: [notifications.md](notifications.md#change-the-message) |
 | Docker image: build | A Dockerfile mistake or a package that won't install | `docker build services\<service>` |
+| Docker image: `Vulnerability gate` | A CRITICAL finding, or a HIGH one with a fix the image doesn't have | Read the report in the run's Summary. Usually a new week's rebuild or a new base digest fixes it ([the gate](#the-vulnerability-gate)); otherwise a dated exception in `.trivyignore` |
 | Docker image: `Check release version` | The Git tag differs from `service_version` / `appVersion` | Fix the versions in a pull request, merge, then tag the new commit with the next version |
 | Docker image: `denied: permission_denied` / `403` on push | The job lacks `packages: write`, or the package belongs to another repository | Check `permissions:` in `ci.yaml`; in the package settings, under **Manage Actions access**, give this repository **Write** |
 | Docker image jobs are **skipped** | A check they `need` failed | Fix the failing check first |
