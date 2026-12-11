@@ -4,11 +4,13 @@ IncidentLens can now **propose** a fix for an incident, let **a person approve o
 and then have a separate service, the **remediator**, carry it out. Every step is recorded
 in an audit log that cannot be edited.
 
-> **Status: C4b-2 live-test window (2026-12-11).** `REMEDIATION_MODE` is `execute` only for
-> the two approved live tests: an approved remediation is claimed, pre-checked and **carried
-> out**, then recovery is verified. Every action still needs a person's approval, and each
-> write has two independent guards ([Permissions](#permissions)). Afterwards Stage D returns to
-> `dry-run` and CI refuses `execute` again ([C4b](#c4b-switching-on-execution)).
+> **Status: C4b-2 done; back in dry-run (2026-12-11).** Real execution was switched on only
+> for the two approved live tests, and both **succeeded**: an inventory rolling restart
+> (recovered in 15.1 s, 0 failed requests) and an orders bad-image drill fixed by an approved
+> Argo CD sync (recovered in 5.0 s) ([Verified (C4b-2)](#verified-c4b-2-2026-12-11)).
+> `REMEDIATION_MODE` is `dry-run` again and CI refuses `execute`: an approved remediation is
+> pre-checked and reported as `dry_run`, and nothing changes. Switching execution on again needs
+> a new approval.
 
 ## Contents
 
@@ -675,6 +677,80 @@ now unrolls it. Checked with `-List` (nothing waiting) and `-List -All` (#2 and 
      `rejected`, and inventory was still at generation 44 with the same pod.
   6. The test incident was resolved and excluded from statistics (`STATS_EXCLUSIONS`).
 
+## Verified (C4b-2, 2026-12-11)
+
+Real execution, with `REMEDIATION_MODE: "execute"` only for these two approved tests. Each
+proposal was approved by a person with `remediate.ps1 -Approve`.
+
+### Test 1: inventory rolling restart
+
+Test incident `c2ff2588` (manual, sev4, excluded from statistics), proposal **#4**,
+`restart_deployment` on inventory. The Argo CD account stayed **disabled** throughout, and
+Argo CD received no request from it.
+
+| Time (UTC) | Step |
+|---|---|
+| 06:20:22 | Proposed (by `claude`, manual) |
+| 06:24:22 | **Approved** by Siddhi |
+| 06:24:23 | Claimed by the remediator (1 s later); 7/7 pre-checks passed |
+| 06:24:23 | One PATCH: only `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]`. Generation 48 → 49 |
+| 06:24:23 → 06:24:34 | New pod started and became ready; only then was the old pod stopped |
+| 06:24:38 | **Succeeded**: "recovered after 15.1 s" |
+| 06:24:39 | Discord message sent |
+
+- **Failed requests: 0 of 1,497.** A read-only probe sent 5 GET `/inventory` per second from
+  06:20:32 to 06:25:32 (covering the whole restart). inventory's own metrics: 0 responses 5xx.
+  So with this traffic, the restart caused no visible failure (the "possibly a few failed
+  requests" in [the allowlist](#what-it-may-do-the-allowlist) did not happen).
+- Pod `inventory-dd6fbfdcd-85664` was replaced by `inventory-7dfc4fb899-hkgqd` (new UID).
+  Kubernetes' field ownership shows the annotation was written by the remediator's HTTP client
+  (`python-httpx2`) and nothing else. Argo CD stayed Synced/Healthy: it keeps the restart.
+- Audit trail (proposed → approved → claimed → succeeded) and the incident timeline match.
+  Metrics: `remediator_runs_total{action="restart_deployment",outcome="succeeded"}` 1,
+  recovery 15.1 s, 1 Discord message sent; no warning or error in the remediator's log.
+
+### Test 2: orders bad-image drill, fixed by an approved sync
+
+`chaos.ps1 -Scenario bad-image` at **T0 = 06:28:06**: Argo CD paused (root app and orders),
+orders given the image `…:chaos-does-not-exist`. The new pod couldn't start; the old pod kept
+serving (`/health` 200).
+
+| Time (UTC) | Step |
+|---|---|
+| 06:28:06 | Fault injected (T0) |
+| 06:29:20 | `IncidentLensImagePullFailure` active (firing after its `for:` delay) |
+| 06:31:50 | Incident `9bb80d3e` opened ("orders: container image cannot be pulled") |
+| 06:32:51 | RCA #12: **`bad_image`, 90 %** (evidence E1–E5) |
+| 06:32:58 | **Automatic proposal #5**: `sync_app` on orders (by the remediator) |
+| — | `argocd-account.ps1 -During { remediate.ps1 -Wait 5 }`: account enabled only for #5 |
+| 06:38:16 | **Approved** by Siddhi |
+| 06:38:17 | Claimed; 8/8 pre-checks passed (orders OutOfSync, no operation running, token configured) |
+| 06:38:17 → 06:38:18 | `POST /api/v1/applications/orders/sync` (`revision: main`, `prune: false`, `dryRun: false`). Argo CD history entry 42, revision `e24d9b9`, **initiated by `remediator`** |
+| 06:38:22 | **Succeeded**: "recovered after 5.0 s: … Argo CD Synced/Healthy" |
+| — | Account disabled again by `-During` (`-Status`: disabled) |
+| 06:39:01 | `chaos.ps1 -Action Stop`: Argo CD resumed for the root app and orders |
+
+- Orders is back on the Git image `sha-2fa5b7d` (generation 82). The healthy pod
+  `orders-d495c4c65-kvddj` was kept: the sync restored the old pod template, so Kubernetes only
+  removed the stuck pod. No restart of orders was needed.
+- Audit trail (proposed by the remediator from the RCA → approved → claimed → succeeded) and the
+  incident timeline match. Discord messages for the proposal and the result.
+- **Incident timing** (the drill incident is kept in the statistics, like earlier drills):
+  - fault → alert firing 3 min 14 s (06:31:20; the alert waits 2 min before firing) → incident
+    opened 30 s later → RCA 61 s later → automatic proposal 7 s later;
+  - incident resolved at 06:38:50 (the alert condition cleared 28 s after the sync; recorded
+    at 06:39:50 when both alerts had cleared). **MTTR 7 min 30 s**;
+  - of that, **5 min 18 s was waiting for the human approval** (06:32:58 → 06:38:16).
+    Approval → recovered took **6 s**. Approval is the slow step, and that is deliberate.
+
+### After the tests
+
+- The Argo CD account was enabled only inside `-During` for #5 (and for a 3-second read-only
+  token check before the drill); it was disabled after each (`-Status`, preflight).
+- This PR returns to `dry-run` and makes CI refuse `execute` again. After the merge:
+  pending verification that nothing can execute (deployed setting, `/actions`, preflight,
+  account disabled).
+
 ## C4b: switching on execution
 
 Approved decisions (2026-12-10):
@@ -687,16 +763,16 @@ Approved decisions (2026-12-10):
 | Step | What | Status |
 |---|---|---|
 | C4b-1 | The permissions and their guards ([Permissions](#permissions)), the Argo CD API client, CI checks, emergency stop, withdrawing approvals. `REMEDIATION_MODE` stays `dry-run` | Done (this page) |
-| C4b-2 Stage A | Open the execute window: `REMEDIATION_MODE: "execute"`, the CI guard only warns, `remediate.ps1 -Wait` | Approved 2026-12-11 (this PR) |
-| Stage B: test 1 | Inventory rolling restart through an approved proposal: recovery time, 5xx during the restart, audit, Discord. Argo CD account stays disabled | Needs approval before it runs |
-| Stage C: test 2 | Orders bad-image drill: the RCA proposes `sync_app`, a person approves, Argo CD restores the Git image. Account enabled only inside `argocd-account.ps1 -During { remediate.ps1 -Wait <id> }` | Needs approval before it runs |
-| Stage D: back to dry-run | `REMEDIATION_MODE: "dry-run"`, CI refuses `execute` again, verify that nothing can execute | Right after test 2 (also if a test fails) |
+| C4b-2 Stage A | Open the execute window: `REMEDIATION_MODE: "execute"`, the CI guard only warns, `remediate.ps1 -Wait` | Done (PR #40) |
+| Stage B: test 1 | Inventory rolling restart through an approved proposal. Argo CD account stays disabled | **Succeeded**: 15.1 s, 0 failed requests |
+| Stage C: test 2 | Orders bad-image drill: the RCA proposes `sync_app`, a person approves, Argo CD restores the Git image. Account enabled only inside `argocd-account.ps1 -During { remediate.ps1 -Wait <id> }` | **Succeeded**: 5.0 s after the sync |
+| Stage D: back to dry-run | `REMEDIATION_MODE: "dry-run"`, CI refuses `execute` again, verify that nothing can execute | This PR |
 
 Approved for C4b-2 (2026-12-11): the window opens and closes through Git PRs (not by hand);
 test 2 uses the automatic proposal from the RCA (a manual one only if none appears within
 10 minutes); the test 1 incident is excluded from statistics, the test 2 drill incident is kept.
 
-**While the window is open:** every action still needs a person's approval (approvals expire
+**While the window was open:** every action still needs a person's approval (approvals expire
 after 15 min), with the same pre-checks, cooldown (10 min per target), hourly limit (5),
 admission policy and Argo CD settings. Automatic proposals for a real incident wait for an
 approval too. The preflight reports **FAIL** ("execution is not approved") on purpose: a

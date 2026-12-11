@@ -307,7 +307,7 @@ Invoke-Check 'remediator' {
     $mode = ($d.spec.template.spec.containers[0].env | Where-Object { $_.name -eq 'REMEDIATION_MODE' }).value
     if (-not $mode) { $mode = 'dry-run' }   # the service's default
     if ($h.status -ne 'ok') { Add-Result 'remediator' 'FAIL' "health: $($h.status)" }
-    elseif ($mode -ne 'dry-run') { Add-Result 'remediator' 'FAIL' "REMEDIATION_MODE=$mode - execution is not approved (C4b-2); go back to dry-run" }
+    elseif ($mode -ne 'dry-run') { Add-Result 'remediator' 'FAIL' "REMEDIATION_MODE=$mode - execution is not approved (the C4b-2 window is closed); go back to dry-run" }
     else { Add-Result 'remediator' 'PASS' "v$($h.version), REMEDIATION_MODE=dry-run (approved fixes are checked and reported, never applied)" }
     # The Argo CD token: only whether it is loaded or was rejected (the value is never read here).
     # The Argo CD account: disabled except during an approved live test (a ConfigMap, no secrets).
