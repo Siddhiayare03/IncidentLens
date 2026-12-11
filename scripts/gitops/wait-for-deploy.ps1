@@ -15,7 +15,8 @@
     argocd.argoproj.io/refresh=normal to the apps that are behind. That annotation is the same
     thing the Refresh button in the UI does; Argo CD removes it once done. Nothing else is changed.
 
-    Only ever talks to the context kind-incidentlens. Guide: docs/gitops.md ("Verify a deployment").
+    Only ever talks to one local kind cluster: kind-incidentlens, or the kind-* context given
+    with -Context. Guide: docs/gitops.md ("Verify a deployment").
 
 .PARAMETER Revision
     The commit to wait for (full or short SHA). Default: the newest commit on origin/main.
@@ -27,6 +28,9 @@
 .PARAMETER Refresh
     Ask Argo CD to check Git now for the apps that are behind (at most once every 2 minutes per app).
 
+.PARAMETER Context
+    The kube context. Default kind-incidentlens. Only local kind clusters (kind-*) are accepted.
+
 .EXAMPLE
     git pull; ./scripts/gitops/wait-for-deploy.ps1
     ./scripts/gitops/wait-for-deploy.ps1 -Refresh -TimeoutMinutes 15
@@ -36,11 +40,12 @@ param(
     [string]$Revision,
     [ValidateRange(1, 60)]
     [int]$TimeoutMinutes = 10,
-    [switch]$Refresh
+    [switch]$Refresh,
+    [ValidatePattern('^kind-[a-z0-9-]+$')]
+    [string]$Context = 'kind-incidentlens'
 )
 
 $ErrorActionPreference = 'Stop'
-$Context = 'kind-incidentlens'
 $Repo = (Resolve-Path "$PSScriptRoot/../..").Path
 $Apps = @('incidentlens-root', 'orders', 'payments', 'inventory', 'incident-manager',
           'investigator', 'remediator', 'postgres', 'traffic', 'incidentlens-monitoring',

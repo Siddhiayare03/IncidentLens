@@ -59,6 +59,7 @@ IncidentLens/
 │   ├── remediation.md        Controlled remediation (C4): allowlist, approval, pre-checks, audit, setup
 │   ├── network.md            NetworkPolicies: which pod may talk to which, how to test and change a rule
 │   ├── security.md           Security overview: the layers, secrets inventory, checks, known gaps
+│   ├── rebuild.md            Rebuild from scratch: one ordered checklist from an empty PC to a green preflight
 │   └── demo.md               The 15-minute end-to-end demo: preflight, drill, RCA, recovery, postmortem
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
@@ -87,6 +88,7 @@ IncidentLens/
 │   ├── remediation/remediate.ps1  List, show, propose, approve or reject a remediation
 │   ├── demo/preflight.ps1    Read-only check of the whole system before a demo (PASS / WARN / FAIL)
 │   ├── gitops/wait-for-deploy.ps1  Waits until Argo CD runs a Git commit everywhere
+│   ├── setup/new-cluster-secrets.ps1  Creates all Secrets for a new cluster (random values, never shown)
 │   ├── gitops/compare-helm-values.py  Do Argo CD's live Helm values still match Git? (key names only)
 │   └── ci/check-image-tags.sh  Used by CI: do the image tags in deploy/helm/values/ exist?
 ├── eval/                     Investigator evaluation: labels.yaml (ground truth), snapshots/ (frozen
@@ -271,7 +273,7 @@ The containers run as a normal user (`appuser`), not as root, which limits the d
 
 ## 5. Run on local Kubernetes
 
-See **[docs/kubernetes.md](docs/kubernetes.md)** for the full guide: it explains the concepts, the commands, the expected output and the troubleshooting steps. The short version:
+Setting up a whole new cluster (or rebuilding one)? Follow **[docs/rebuild.md](docs/rebuild.md)**, one ordered checklist. See **[docs/kubernetes.md](docs/kubernetes.md)** for the full guide: it explains the concepts, the commands, the expected output and the troubleshooting steps. The short version:
 
 ```powershell
 kind create cluster --config deploy/kind/kind-config.yaml
