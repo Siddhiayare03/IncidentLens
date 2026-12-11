@@ -296,7 +296,7 @@ jobs:
           failed=0
           trivy --severity CRITICAL || { echo "::error::CRITICAL vulnerabilities in ${{ matrix.service }}"; failed=1; }
           trivy --severity HIGH --ignore-unfixed || { echo "::error::HIGH vulnerabilities with an available fix in ${{ matrix.service }}: rebuild (the Dockerfile upgrades Debian packages), update the base image digest, or add a dated exception to .trivyignore (docs/ci-cd.md)"; failed=1; }
-          exit $failed"
+          exit $failed
 
       - name: Log in to GHCR
         if: env.PUBLISH == 'true'
