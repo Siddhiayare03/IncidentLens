@@ -15,7 +15,8 @@
     (the API server checks the file and answers with the result; nothing is saved),
     `helm get values` and `git ls-remote` / `git show`.
     It never changes the cluster or your checkout, prints no Secret values (Secrets are checked
-    by name only), and only ever talks to the context kind-incidentlens.
+    by name only), and only ever talks to one local kind cluster: kind-incidentlens, or the
+    kind-* context given with -Context.
 
     Exit code: 0 when nothing FAILed (WARNs allowed), 1 otherwise.
     Guide: docs/demo.md.
@@ -24,17 +25,23 @@
     Don't ask GitHub for the newest commit on main (offline). Argo CD revisions are then
     compared with your local HEAD instead.
 
+.PARAMETER Context
+    The kube context to check. Default kind-incidentlens. Only local kind clusters (kind-*) are
+    accepted, for example kind-incidentlens-rebuild during a rebuild test (docs/rebuild.md).
+
 .EXAMPLE
     ./scripts/demo/preflight.ps1
     ./scripts/demo/preflight.ps1 -SkipRemote
+    ./scripts/demo/preflight.ps1 -Context kind-incidentlens-rebuild
 #>
 [CmdletBinding()]
 param(
-    [switch]$SkipRemote
+    [switch]$SkipRemote,
+    [ValidatePattern('^kind-[a-z0-9-]+$')]
+    [string]$Context = 'kind-incidentlens'
 )
 
 $ErrorActionPreference = 'Stop'
-$Context = 'kind-incidentlens'
 $Repo = (Resolve-Path "$PSScriptRoot/../..").Path
 
 $Apps = @('incidentlens-root', 'orders', 'payments', 'inventory', 'incident-manager',
@@ -150,7 +157,7 @@ Invoke-Check 'Argo CD' {
         if ($health -in @('Degraded', 'Missing')) {
             Add-Result 'Argo CD' 'FAIL' "$name : $sync / $health $($conditions -join '; ')"
         } elseif ($sync -ne 'Synced' -or $health -ne 'Healthy') {
-            $why = if ($conditions) { $conditions[0] } else { 'see: kubectl --context kind-incidentlens -n argocd describe application ' + $name }
+            $why = if ($conditions) { $conditions[0] } else { "see: kubectl --context $Context -n argocd describe application $name" }
             if ($why.Length -gt 160) { $why = $why.Substring(0, 160) + '...' }
             Add-Result 'Argo CD' 'WARN' "$name : $sync / $health - $why"
         } elseif ($Target -and $rev -ne $Target) {
