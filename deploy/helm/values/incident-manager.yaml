@@ -31,7 +31,9 @@ env:
       "2ee07587-3ed1-47df-8160-348134d99dd3": {"scope": "all",
         "reason": "Test incident for the C4a remediation dry-run verification (2026-12-10, docs/remediation.md), not a real problem"},
       "993b65c1-4438-4ace-b429-55f0ba62b6b3": {"scope": "all",
-        "reason": "Test incident for the C4b-1 emergency-stop verification (2026-12-10, docs/remediation.md), not a real problem"}
+        "reason": "Test incident for the C4b-1 emergency-stop verification (2026-12-10, docs/remediation.md), not a real problem"},
+      "c2ff2588-8c04-4551-9690-445adb7ec747": {"scope": "all",
+        "reason": "Test incident for C4b-2 live test 1, the approved inventory restart (2026-12-11, docs/remediation.md), not a real problem"}
     }
 
 # Secrets, from hand-made Secrets (never in Git):

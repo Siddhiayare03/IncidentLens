@@ -8,9 +8,9 @@
 #       deploy/policies/remediator-restart-only.yaml (only the restartedAt annotation).
 #   sync_app: the Argo CD account `remediator`, which may only SYNC the three apps
 #       (deploy/argocd/argocd-values.yaml); Applications stay read-only here.
-# Execution (REMEDIATION_MODE: "execute") is switched on ONLY for the C4b-2 live-test window
-# (approved 2026-12-11; docs/remediation.md, "C4b-2"). Stage D puts "dry-run" back and CI
-# refuses "execute" again. Every action still needs a person's approval.
+# Execution (REMEDIATION_MODE: "execute") was switched on only for the two approved C4b-2 live
+# tests (2026-12-11, docs/remediation.md, "C4b-2") and is OFF again: CI refuses "execute".
+# Switching it on again needs a new approval.
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-remediator
   tag: "sha-2fa5b7d"
@@ -25,8 +25,8 @@ env:
   TARGET_NAMESPACE: "incidentlens"
   ARGOCD_NAMESPACE: "argocd"
   ARGOCD_URL: "http://argocd-server.argocd.svc"
-  # C4b-2 live-test window: approved actions are carried out. Back to "dry-run" in Stage D.
-  REMEDIATION_MODE: "execute"
+  # dry-run: check and report only. CI refuses "execute" (C4b-2 window closed 2026-12-11).
+  REMEDIATION_MODE: "dry-run"
   # Propose a fix for new RCA reports whose cause has one (app/actions.py). A person approves.
   AUTO_PROPOSE: "true"
 
