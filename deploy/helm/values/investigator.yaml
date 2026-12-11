@@ -3,7 +3,7 @@
 # Image: built and pushed to GHCR by CI (.github/workflows/ci.yaml, docs/ci-cd.md).
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-investigator
-  tag: "sha-5007cb9"
+  tag: "sha-b6123a5"
 port: 8005
 
 # The chart's defaults are repeated so this file shows the whole environment (Helm merges maps).
