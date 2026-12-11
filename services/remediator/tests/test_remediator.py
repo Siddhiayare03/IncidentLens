@@ -236,6 +236,8 @@ def test_a_restart_patches_only_the_deployment():
     assert world.remediations[0]["status"] == "succeeded"
     [patch] = world.sent("PATCH")
     assert patch.url.path == "/apis/apps/v1/namespaces/incidentlens/deployments/inventory"
+    # The remediator names itself in managedFields (not "python-httpx2").
+    assert patch.url.params.get("fieldManager") == "incidentlens-remediator"
 
 
 def test_forbidden_by_the_role_or_policy_is_a_clear_failure():

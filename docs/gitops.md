@@ -71,7 +71,16 @@ Expected: 5 pods `Running` (`application-controller`, `applicationset-controller
 **Changing Argo CD's own settings** (it is the one thing not deployed from Git by itself): edit
 `deploy/argocd/argocd-values.yaml`, compare the render with `helm template` (same chart version)
 before and after, then run the same `helm upgrade` command. Check first that the live settings
-still match the file: `helm --kube-context kind-incidentlens -n argocd get values argocd`.
+still match the file (it prints only the names of keys that differ, never values; exit code 0
+means identical):
+
+```powershell
+helm get values argocd -n argocd --kube-context kind-incidentlens -o json |
+    python scripts/gitops/compare-helm-values.py deploy/argocd/argocd-values.yaml
+```
+
+The preflight runs the same comparison (`Drift` lines), so a hand change to Argo CD that
+never reached Git shows up as a FAIL.
 Examples:
 - On 2026-12-10 the controller's memory limit went from 512Mi to 768Mi (revision 2). The render
   differed in that one line, so only the controller restarted, and all apps stayed Synced.

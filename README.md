@@ -83,6 +83,7 @@ IncidentLens/
 │   ├── remediation/remediate.ps1  List, show, propose, approve or reject a remediation
 │   ├── demo/preflight.ps1    Read-only check of the whole system before a demo (PASS / WARN / FAIL)
 │   ├── gitops/wait-for-deploy.ps1  Waits until Argo CD runs a Git commit everywhere
+│   ├── gitops/compare-helm-values.py  Do Argo CD's live Helm values still match Git? (key names only)
 │   └── ci/check-image-tags.sh  Used by CI: do the image tags in deploy/helm/values/ exist?
 ├── eval/                     Investigator evaluation: labels.yaml (ground truth), snapshots/ (frozen
 │                             evidence of real incidents), synthetic/ (hand-built cases), results.md
