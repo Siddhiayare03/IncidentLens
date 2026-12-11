@@ -267,6 +267,10 @@ silently stops receiving deployments.
 | `still open/acknowledged` | An incident from an earlier drill | Look at it; resolve it if the problem is gone (`PATCH ... {"status":"resolved"}`) |
 | `Loki`/`Tempo`: no logs or traces | The traffic generator isn't running | `kubectl --context kind-incidentlens -n incidentlens get deploy traffic-generator` |
 | `Secrets ... missing` | A new cluster | Create them as in the guides: [notifications.md](notifications.md), [incident-manager.md](incident-manager.md#create-the-webhook-token-once-per-cluster), [investigator.md](investigator.md#create-the-rca-token-once-per-cluster), [database.md](database.md), [observability.md](observability.md#1-create-the-namespace-and-the-grafana-admin-password) |
+| `Drift ... ValidatingAdmissionPolicy... differs from Git` | The remediator's admission policy was changed by hand (it is applied by hand, not by Argo CD) | `kubectl --context kind-incidentlens apply -f deploy/policies/remediator-restart-only.yaml` ([remediation.md](remediation.md#the-admission-policy)) |
+| `Drift ... Argo CD Helm values differ from Git (<keys>)` | Argo CD's settings were changed by hand, or a branch with new settings was applied but not merged | Find out which side is right before any `helm upgrade` ([gitops.md](gitops.md#1-argo-cd)) |
+| `Drift ... not compared` (WARN) | `helm` or Python with PyYAML is missing on this PC | `pip install pyyaml`; the other checks are unaffected |
+| `Secrets ... remediator-argocd-token exists, but should only exist during an approved live test` | The Argo CD token Secret was recreated | Delete it after the approved test; the account must stay disabled ([remediation.md](remediation.md#the-argo-cd-token-c4b-for-sync_app)) |
 | `investigator ... LLM_PROVIDER=anthropic` | Paid AI configured | Not allowed for the demo: set it back to `fake` in `deploy/helm/values/investigator.yaml` |
 | `FAIL` on every line | The cluster isn't running | Start Docker Desktop and wait until `kubectl --context kind-incidentlens get nodes` answers |
 

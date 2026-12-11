@@ -450,6 +450,11 @@ from creating those, so apply it by hand, once per cluster, **before** the Role 
 kubectl --context kind-incidentlens apply -f deploy/policies/remediator-restart-only.yaml
 ```
 
+Because nothing re-applies it automatically, the preflight checks it for **drift** (C5-2): it
+asks the API server for a dry-run of this file (`kubectl apply --dry-run=server`, nothing is
+saved) and compares the result with the live policy and binding. Any difference is a FAIL
+(`Drift ... differs from Git`); the fix is the `apply` command above.
+
 ### The admission policy: tests
 
 ```powershell
@@ -704,7 +709,8 @@ Argo CD received no request from it.
   requests" in [the allowlist](#what-it-may-do-the-allowlist) did not happen).
 - Pod `inventory-dd6fbfdcd-85664` was replaced by `inventory-7dfc4fb899-hkgqd` (new UID).
   Kubernetes' field ownership shows the annotation was written by the remediator's HTTP client
-  (`python-httpx2`) and nothing else. Argo CD stayed Synced/Healthy: it keeps the restart.
+  (`python-httpx2`) and nothing else. (Since remediator 0.2.2 its writes carry
+  `fieldManager=incidentlens-remediator`, so `kubectl get --show-managed-fields` names it.) Argo CD stayed Synced/Healthy: it keeps the restart.
 - Audit trail (proposed → approved → claimed → succeeded) and the incident timeline match.
   Metrics: `remediator_runs_total{action="restart_deployment",outcome="succeeded"}` 1,
   recovery 15.1 s, 1 Discord message sent; no warning or error in the remediator's log.
@@ -747,9 +753,15 @@ serving (`/health` 200).
 
 - The Argo CD account was enabled only inside `-During` for #5 (and for a 3-second read-only
   token check before the drill); it was disabled after each (`-Status`, preflight).
-- This PR returns to `dry-run` and makes CI refuse `execute` again. After the merge:
-  pending verification that nothing can execute (deployed setting, `/actions`, preflight,
-  account disabled).
+- PR #41 returned to `dry-run` and makes CI refuse `execute` again. Verified after the merge
+  (2026-12-11): the deployed remediator runs with `REMEDIATION_MODE=dry-run`, `/actions`
+  reports dry-run, the Argo CD account is disabled (`argocd-account.ps1 -Status`), the
+  preflight passes, and CI fails on a copy of the values file set to `execute`.
+- Afterwards (C5, decision D4) the Argo CD token was **revoked** in the UI and the Secret
+  `remediator-argocd-token` deleted (its value never displayed). `/actions` now shows
+  `argocd_account_configured: false`, and the preflight reports the Secret as *absent on
+  purpose*. A future approved live test needs a new token
+  ([The Argo CD token](#the-argo-cd-token-c4b-for-sync_app)), deleted again afterwards.
 
 ## C4b: switching on execution
 

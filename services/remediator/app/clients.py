@@ -20,6 +20,9 @@ import httpx2 as httpx
 from app.actions import ApiRequest, application_path, deployment_path
 from app.config import SERVICE_ACCOUNT_DIR, Settings
 
+# How the remediator signs its Kubernetes writes (managedFields "manager").
+FIELD_MANAGER = "incidentlens-remediator"
+
 
 class Conflict(Exception):
     """incident-manager refused a step (409): e.g. already claimed, approval expired."""
@@ -138,7 +141,11 @@ class Kube:
         """The action itself. Only ever called with a request from app/actions.py."""
         if request.api != "kubernetes":
             raise ValueError("not a Kubernetes request")
+        # fieldManager names the writer in the object's managedFields, so
+        # `kubectl get --show-managed-fields` shows "incidentlens-remediator"
+        # instead of the HTTP library's name.
         response = await self.http.request(request.method, request.path, json=request.body,
+                                           params={"fieldManager": FIELD_MANAGER},
                                            headers={"Content-Type": request.content_type})
         response.raise_for_status()
         return response.json()

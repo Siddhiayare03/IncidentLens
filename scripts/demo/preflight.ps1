@@ -6,11 +6,14 @@
     Checks, in order: the kube context, the 10 Argo CD apps, the deployed image tags, the pods,
     Prometheus (targets, rules, firing alerts), Alertmanager, Grafana, Loki, Tempo, the
     incident-manager, the investigator (LLM_PROVIDER must be fake), the remediator (must be in
-    dry-run until C4b is approved) and the required Secrets.
+    dry-run; the C4b-2 execute window is closed), drift (the hand-applied admission policy and
+    Argo CD's Helm values still match Git) and the required Secrets.
     Every line ends as PASS, WARN or FAIL.
 
     READ-ONLY: it only uses `kubectl get` (including `get --raw` GET requests through the API
-    server's service proxy, so no port-forward is needed) and `git ls-remote` / `git show`.
+    server's service proxy, so no port-forward is needed), `kubectl apply --dry-run=server`
+    (the API server checks the file and answers with the result; nothing is saved),
+    `helm get values` and `git ls-remote` / `git show`.
     It never changes the cluster or your checkout, prints no Secret values (Secrets are checked
     by name only), and only ever talks to the context kind-incidentlens.
 
@@ -47,6 +50,12 @@ $OptionalSecrets = @{
         'remediation-approval-token' = "nobody can approve a remediation (docs/remediation.md, 'Setup')"
         'remediator-argocd-token'    = "sync_app can't run in execute mode (docs/remediation.md, 'Setup')"
     }
+}
+# Optional Secrets that are absent ON PURPOSE right now (name -> why). Missing = PASS, present = WARN.
+# The Argo CD token was revoked and its Secret deleted after the C4b-2 tests (C5, decision D4);
+# a new one is created only for a future approved live test.
+$AbsentOnPurpose = @{
+    'remediator-argocd-token' = "revoked after the C4b-2 tests; recreate only for an approved live test (docs/remediation.md, 'The Argo CD token')"
 }
 $RequiredSecrets = [ordered]@{
     'incidentlens' = @('postgres-credentials', 'orders-db-credentials', 'incident-manager-webhook', 'investigator-rca-token')
@@ -319,7 +328,45 @@ Invoke-Check 'remediator' {
     elseif ($a.argocd_account_configured) { Add-Result 'remediator' 'PASS' 'Argo CD token loaded (account remediator: get + sync on orders, payments, inventory)' }
 }
 
-# 14. Secrets: they exist (names only - values are never read or printed).
+# 14. Drift: two things are applied by hand, not by Argo CD, so nothing would notice if they
+#     changed. Compare each with Git. Only names are printed, never values.
+Invoke-Check 'Drift' {
+    # a) The admission policy. A server-side dry-run returns what the objects WOULD look like
+    #    after applying the file (with the server's defaults filled in) without saving anything;
+    #    that is compared with the live objects. (`kubectl diff` does the same, but needs a
+    #    `diff` program, which Windows doesn't have.)
+    $file = Join-Path $Repo 'deploy/policies/remediator-restart-only.yaml'
+    $out = & kubectl --context $Context apply --dry-run=server -f $file -o json 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "dry-run of deploy/policies/remediator-restart-only.yaml failed: $out" }
+    $would = ($out -join "`n") | ConvertFrom-Json -Depth 100
+    $objects = if ($would.kind -eq 'List') { $would.items } else { @($would) }
+    foreach ($o in $objects) {
+        $what = "$($o.kind)/$($o.metadata.name)"
+        $live = & kubectl --context $Context get $o.kind $o.metadata.name --ignore-not-found -o json 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "kubectl get $what failed: $live" }
+        if (-not $live) { Add-Result 'Drift' 'FAIL' "$what is missing: kubectl apply -f deploy/policies/remediator-restart-only.yaml"; continue }
+        $liveSpec = (($live -join "`n") | ConvertFrom-Json -Depth 100).spec | ConvertTo-Json -Depth 100 -Compress
+        $gitSpec = $o.spec | ConvertTo-Json -Depth 100 -Compress
+        if ($liveSpec -ne $gitSpec) { Add-Result 'Drift' 'FAIL' "$what differs from Git: re-apply deploy/policies/remediator-restart-only.yaml (docs/remediation.md)" }
+        else { Add-Result 'Drift' 'PASS' "$what matches Git" }
+    }
+    # b) Argo CD's own settings (installed with Helm by hand). Needs helm and Python with PyYAML;
+    #    without them this part is a WARN, not a FAIL.
+    $python = Get-Command python -ErrorAction SilentlyContinue
+    if (-not (Get-Command helm -ErrorAction SilentlyContinue) -or -not $python) {
+        Add-Result 'Drift' 'WARN' "Argo CD values not compared: needs helm and python on PATH"; return
+    }
+    $values = & helm get values argocd -n argocd --kube-context $Context -o json 2>&1
+    if ($LASTEXITCODE -ne 0) { Add-Result 'Drift' 'WARN' "Argo CD values not compared: helm get values failed"; return }
+    $diff = $values | & $python.Source (Join-Path $Repo 'scripts/gitops/compare-helm-values.py') (Join-Path $Repo 'deploy/argocd/argocd-values.yaml') 2>&1
+    switch ($LASTEXITCODE) {
+        0 { Add-Result 'Drift' 'PASS' 'Argo CD Helm values match deploy/argocd/argocd-values.yaml' }
+        1 { Add-Result 'Drift' 'FAIL' "Argo CD Helm values differ from Git ($(@($diff) -join '; ')): see docs/gitops.md before any helm upgrade" }
+        default { Add-Result 'Drift' 'WARN' "Argo CD values not compared: $(@($diff) -join ' ') (is PyYAML installed? pip install pyyaml)" }
+    }
+}
+
+# 15. Secrets: they exist (names only - values are never read or printed).
 Invoke-Check 'Secrets' {
     foreach ($ns in $RequiredSecrets.Keys) {
         $names = & kubectl --context $Context -n $ns get secrets -o 'custom-columns=NAME:.metadata.name' --no-headers 2>&1
@@ -330,7 +377,10 @@ Invoke-Check 'Secrets' {
         $optional = $OptionalSecrets[$ns]
         if (-not $optional) { continue }
         foreach ($name in $optional.Keys) {
-            if ($name -notin $names) { Add-Result 'Secrets' 'WARN' "$ns : $name missing (optional) - $($optional[$name])" }
+            $onPurpose = $AbsentOnPurpose[$name]
+            if ($onPurpose -and $name -notin $names) { Add-Result 'Secrets' 'PASS' "$ns : $name absent on purpose - $onPurpose" }
+            elseif ($onPurpose) { Add-Result 'Secrets' 'WARN' "$ns : $name exists, but should only exist during an approved live test - $onPurpose" }
+            elseif ($name -notin $names) { Add-Result 'Secrets' 'WARN' "$ns : $name missing (optional) - $($optional[$name])" }
             else { Add-Result 'Secrets' 'PASS' "$ns : $name (optional)" }
         }
     }
