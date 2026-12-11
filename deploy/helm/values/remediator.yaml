@@ -13,7 +13,7 @@
 # refuses "execute" again. Every action still needs a person's approval.
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-remediator
-  tag: "sha-d75840f"
+  tag: "sha-2fa5b7d"
 port: 8006
 
 env:
