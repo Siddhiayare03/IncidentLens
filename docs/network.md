@@ -79,7 +79,42 @@ kubectl --context kind-incidentlens -n incidentlens exec deploy/traffic-generato
 
 ## Verified (2026-12-11)
 
-Results are added here after the deploy (the allowed and blocked paths above, plus an end-to-end drill).
+Deploy `ca69612` (PR #44): all 11 apps Synced/Healthy, the 4 new policies plus `postgres`
+active. Checked with the rules live:
+
+**Allowed paths still work**
+
+| Check | Result |
+|---|---|
+| Preflight | 44/44 PASS: probes (9 pods Ready), 21 Prometheus targets up, API-server proxy, 0 failed Alertmanager notifications |
+| traffic-generator → orders | `{"status":"ok"}`; traffic generator kept sending |
+| investigator → incident-manager | HTTP 200; incident-manager's log: `GET /incidents` and `GET /remediations` (every 15 s) answered 200 |
+| `remediate.ps1 -List` (port-forward) | Works ("Nothing waiting") |
+| Load test, 5 users for 1 min | 479 requests, **0 failures**, no alert |
+
+**Blocked paths are blocked** (read-only GETs; a timeout means the packet was dropped)
+
+| From → to | Result |
+|---|---|
+| payments → incident-manager:8004 | `URLError: <urlopen error timed out>` |
+| traffic-generator → incident-manager:8004 | `wget: download timed out` |
+| orders → remediator:8006 | `URLError: <urlopen error timed out>` |
+| temporary unlabelled pod → orders:8001 | `blocked: <urlopen error timed out>` (pod deleted afterwards) |
+
+**End-to-end drill** (`chaos.ps1 -Scenario bad-image` on orders, T0 = 10:32:43 UTC): every hop
+of the chain crosses a rule (Alertmanager → incident-manager, investigator → incident-manager,
+remediator → incident-manager).
+
+| Time (UTC) | Step |
+|---|---|
+| 10:32:43 | Fault injected (T0) |
+| 10:36:19 | `IncidentLensImagePullFailure` → incident `062ccf10` opened by the Alertmanager webhook (sev4) |
+| 10:37:16 | RCA #13 attached by the investigator: **`bad_image`, 90 %** |
+| 10:37:31 | Proposal #6 (`sync_app` orders) made automatically by the remediator (dry-run: nobody approved it) |
+| 10:38:09 | Drill stopped (`-Action Stop`): Argo CD resumed, orders back on its Git image |
+| 10:39:49 | Incident auto-resolved (all alerts cleared); proposal #6 **expired** ("the incident is resolved") |
+
+The drill incident is kept in the statistics, like earlier drills (18 incidents, 6 excluded).
 
 ## Change a rule
 
