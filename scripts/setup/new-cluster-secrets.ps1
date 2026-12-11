@@ -17,8 +17,11 @@
     - incident-manager-webhook gets the SAME token in both namespaces (Alertmanager sends it,
       incident-manager checks it). remediator-token and remediation-approval-token always get
       DIFFERENT tokens (the remediator must not be able to approve).
-    - The Discord webhook URL is asked for once, with hidden input, and used for both Discord
-      Secrets. It must look like https://discord.com/api/webhooks/<id>/<token>.
+    - The Discord webhook URL is read from the CLIPBOARD (copy it in Discord first, then TYPE
+      the command; pasting would replace the clipboard). It is used for both Discord Secrets,
+      must look like https://discord.com/api/webhooks/<id>/<token>, and the clipboard is
+      cleared afterwards. (Not a hidden prompt: in some terminals, VS Code's included, Ctrl+V
+      doesn't paste into hidden input; found in the C5-5 rebuild test.)
     - A Secret that already exists is KEPT, never overwritten (Postgres only reads its
       passwords on first start, so replacing them later would lock the services out).
     - Not created: remediator-argocd-token. It exists only during an approved live test
@@ -31,6 +34,8 @@
     Secret is never created in the wrong cluster by accident.
 
 .EXAMPLE
+    # 1. In Discord: Edit Channel -> Integrations -> Webhooks -> your webhook -> Copy Webhook URL
+    # 2. TYPE (don't paste) this line:
     ./scripts/setup/new-cluster-secrets.ps1 -Context kind-incidentlens-rebuild
 #>
 [CmdletBinding()]
@@ -87,19 +92,18 @@ foreach ($ns in 'monitoring', 'incidentlens') {
     }
 }
 
-# 1. The Discord webhook URL, hidden input. Only asked if a Discord Secret is still missing.
+# 1. The Discord webhook URL, from the clipboard. Only needed if a Discord Secret is still missing.
 $needDiscord = -not (Test-SecretExists 'monitoring' 'alertmanager-discord') -or
                -not (Test-SecretExists 'incidentlens' 'investigator-discord')
 $discordUrl = $null
 if ($needDiscord) {
-    $secure = Read-Host -AsSecureString 'Discord webhook URL (input is hidden; paste it, then press Enter)'
-    $discordUrl = [System.Net.NetworkCredential]::new('', $secure).Password.Trim()
-    Remove-Variable secure
+    $discordUrl = "$(Get-Clipboard -Raw)".Trim()
     if ($discordUrl -notmatch '^https://(discord|discordapp)\.com/api/webhooks/\d+/[\w-]+$') {
         $length = $discordUrl.Length
         $discordUrl = $null
-        throw "that is not a Discord webhook URL (length $length). Nothing was created for Discord; run the script again."
+        throw "the clipboard does not hold a Discord webhook URL (length $length). Nothing was created. Copy the URL in Discord, then TYPE the command again (pasting it would replace the clipboard)."
     }
+    Set-Clipboard -Value ' '   # the URL is a password: don't leave it on the clipboard
 }
 
 Write-Host "Secrets for $Context (values are never shown):"

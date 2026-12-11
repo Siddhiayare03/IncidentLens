@@ -8,7 +8,7 @@
     Report  lists the drill's incidents, sets their started_at to T0 (so MTTD is real, not 0)
             and prints time-to-detect and time-to-resolve. Run it once the alerts have resolved.
 
-    Only ever talks to the context kind-incidentlens: every kubectl call passes it explicitly,
+    Only ever talks to one local kind cluster (kind-incidentlens, or -Context kind-*): every kubectl call passes it explicitly,
     so another cluster in your kubeconfig (e.g. an EKS one) can never be touched.
     Guide: docs/chaos.md.
 
@@ -24,12 +24,18 @@ param(
 
     [Parameter(Mandatory)]
     [ValidateSet('Start', 'Stop', 'Report')]
-    [string]$Action
+    [string]$Action,
+
+    # The cluster. Default the main one; only local kind clusters (kind-*) are accepted,
+    # for example kind-incidentlens-rebuild during a rebuild test (docs/rebuild.md).
+    [ValidatePattern('^kind-[a-z0-9-]+$')]
+    [string]$Context = 'kind-incidentlens'
 )
 
 $ErrorActionPreference = 'Stop'
-$Context = 'kind-incidentlens'
 $Namespace = 'incidentlens'
+# Repeated in the printed hints, so a copied command targets the same cluster.
+$ContextArg = if ($Context -ne 'kind-incidentlens') { " -Context $Context" } else { '' }
 $Repo = (Resolve-Path "$PSScriptRoot/../..").Path
 $StateFile = Join-Path ([IO.Path]::GetTempPath()) 'incidentlens-chaos.json'
 
@@ -134,7 +140,7 @@ function Start-Scenario([string]$Name) {
     Write-Host 'Watch (in another window):'
     Write-Host "  kubectl --context $Context -n $Namespace get pods -w"
     Write-Host "  kubectl --context $Context get --raw '/api/v1/namespaces/monitoring/services/monitoring-kube-prometheus-prometheus:9090/proxy/api/v1/alerts'"
-    Write-Host "Stop with: ./scripts/chaos/chaos.ps1 -Scenario $Name -Action Stop"
+    Write-Host "Stop with: ./scripts/chaos/chaos.ps1 -Scenario $Name -Action Stop$ContextArg"
 }
 
 function Wait-FaultRemoved($s) {
@@ -180,7 +186,7 @@ function Stop-Scenario([string]$Name) {
         $state.stopped_at = (Get-Utc).ToString('o')
         $state | ConvertTo-Json | Set-Content $StateFile
     }
-    Write-Host "Stopped at $((Get-Utc).ToString('HH:mm:ss')) UTC. Once the alerts have resolved (5-10 min): ./scripts/chaos/chaos.ps1 -Action Report"
+    Write-Host "Stopped at $((Get-Utc).ToString('HH:mm:ss')) UTC. Once the alerts have resolved (5-10 min): ./scripts/chaos/chaos.ps1 -Action Report$ContextArg"
 }
 
 function Format-Duration($from, $to) {
