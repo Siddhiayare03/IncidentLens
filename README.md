@@ -6,7 +6,7 @@ IncidentLens is a cloud-native SRE and AIOps platform for detecting incidents, i
 
 It watches a small set of sample microservices. This repository contains those services and, later, the platform around them.
 
-> **Current status: Phase 5, the AI investigation engine, is complete with the free offline AI (the paid Claude API is built in but not enabled). Phase 6 in progress: the evaluation is done ([docs/evaluation.md](docs/evaluation.md)); controlled remediation is built in dry-run mode ([docs/remediation.md](docs/remediation.md)): fixes are proposed, a person approves them, and nothing is executed yet. The permissions for real execution are in place, each with a second guard (an admission policy, an Argo CD account limited to syncing three apps and disabled by default), and real execution was proven in two approved live tests (C4b-2: an inventory restart, recovered in 15 s with no failed requests, and a bad-image drill fixed by an approved Argo CD sync in 5 s), then switched back off.**
+> **Release 1.0.0 (2026-12-11): all six phases are complete** ([CHANGELOG.md](CHANGELOG.md)). Failures are detected, turned into incidents, investigated automatically (rule-based, evidence-backed RCA, with the free offline AI as a checked second opinion), and fixed by allowlisted actions that a person approves. Real execution was proven in two approved live tests (an inventory restart recovered in 15 s with no failed requests; a bad-image drill fixed by an approved Argo CD sync in 5 s); remediation now runs in **dry-run** again until a new approval. Hardened with image scanning, network policies and drift checks ([docs/security.md](docs/security.md)), and rebuilt from scratch in about 15 minutes ([docs/rebuild.md](docs/rebuild.md)). The paid Claude API is built in but not enabled; AWS is not built.
 > Three independent FastAPI microservices that run locally, in Docker, and on a local Kubernetes cluster (kind), monitored by Prometheus and Grafana, with all logs collected in Loki, every request traced with OpenTelemetry into Tempo, and alert rules that detect failures. Every change is tested by GitHub Actions, published to GHCR, and deployed by Argo CD from Git (GitOps). Alerts are posted to Discord. Each service has SLOs with error budgets, and every alert also opens (or joins) an incident in the incident-manager service, which deduplicates, classifies severity, auto-resolves and measures MTTD/MTTA/MTTR. Orders and incidents are stored in PostgreSQL, whose own health is monitored too. Every alert links to a step-by-step runbook, and incident-manager drafts the postmortem from the incident's record. Six chaos scenarios have been run and measured, and a Locust load test measured each service's capacity. The investigator service collects the evidence for any incident (Kubernetes, metrics, logs, traces, rollouts), weighs ten known causes against it in a LangGraph workflow, and stores an evidence-backed RCA report with the incident (or says honestly that it is inconclusive). An AI second opinion can sit next to the rules' answer: every claim must cite evidence, plain code checks it, and the rules' conclusion stays official (offline fake in the local cluster; the paid Claude API is not enabled). Every new incident is investigated automatically within about a minute, and the probable cause is posted to Discord under the alert.
 
 **See it work:** [docs/demo.md](docs/demo.md) is a 15-minute demonstration: a real fault becomes an alert, a Discord message, an incident, an RCA report, a recovery and a postmortem draft. `./scripts/demo/preflight.ps1` checks beforehand that everything is ready.
@@ -33,6 +33,7 @@ IncidentLens/
 ├── README.md                 This file
 ├── CLAUDE.md                 Project instructions for Claude Code
 ├── SECURITY.md               How to report a security problem (points to docs/security.md)
+├── CHANGELOG.md              What changed in each release
 ├── .github/workflows/
 │   ├── ci.yaml               CI: tests, Helm, alert-rule and Alertmanager checks, Docker builds, deploy
 │   └── image-tags.yaml       Checks that every image tag in deploy/helm/values/ exists in GHCR
@@ -221,7 +222,7 @@ Expected output:
 ```
 status service version
 ------ ------- -------
-ok     orders  0.6.0
+ok     orders  1.0.0
 ```
 
 Try the business endpoints:
@@ -378,4 +379,7 @@ Settings are checked when the service starts: an invalid value stops the service
 3. CI/CD and GitOps ✅ (CI, image publishing, GitOps with Argo CD, Discord notifications)
 4. SRE and Incident Management ✅ ( SLOs and error budgets ✅, incident manager + PostgreSQL ✅, alerts → incidents ✅, runbooks and postmortems ✅, orders on PostgreSQL ✅; chaos scenarios run and measured ✅: [docs/chaos.md](docs/chaos.md); load tests and capacity ✅: [docs/load-testing.md](docs/load-testing.md))
 5. AI Investigation Engine ✅ (evidence collection ✅, rule-based RCA workflow ✅ [docs/investigator.md](docs/investigator.md), AI second opinion with an offline fake ✅, automatic investigation + Discord summary ✅; the real Claude API is built in but not enabled: paid, needs approval)
-6. Evaluation and Controlled Remediation (evaluation ✅ [docs/evaluation.md](docs/evaluation.md): ground-truth labels, replay on frozen evidence, AI guard measured; controlled remediation in dry-run mode ✅ [docs/remediation.md](docs/remediation.md): proposals, human approval, pre-checks, append-only audit; execution permissions with admission policy + an Argo CD account (get + sync on three apps, disabled by default) ✅ (C4b-1); switching execution on (C4b-2): needs approval)
+6. Evaluation and Controlled Remediation ✅ (evaluation ✅ [docs/evaluation.md](docs/evaluation.md): ground-truth labels, replay on frozen evidence, AI guard measured; controlled remediation ✅ [docs/remediation.md](docs/remediation.md): proposals, human approval, pre-checks, append-only audit, execution permissions guarded by an admission policy and a disabled-by-default Argo CD account; two approved live tests succeeded, back in dry-run)
+7. Hardening ✅ (C5: image scanning gate, drift checks, network policies [docs/network.md](docs/network.md), security overview [docs/security.md](docs/security.md), rebuild test [docs/rebuild.md](docs/rebuild.md))
+
+**Release 1.0.0** marks the end of this roadmap. Possible next steps: egress network policies, signed images, Dependabot, branch protection, and the postponed AWS deployment (see [security.md](docs/security.md#known-limitations)).
