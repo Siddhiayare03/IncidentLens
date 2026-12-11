@@ -11,6 +11,121 @@ It watches a small set of sample microservices. This repository contains those s
 
 **See it work:** [docs/demo.md](docs/demo.md) is a 15-minute demonstration: a real fault becomes an alert, a Discord message, an incident, an RCA report, a recovery and a postmortem draft. `./scripts/demo/preflight.ps1` checks beforehand that everything is ready.
 
+## Architecture
+
+Everything runs locally in one kind cluster inside Docker Desktop. GitHub builds and publishes the images, and Argo CD deploys them from Git. Solid arrows are requests; dotted arrows are telemetry or optional paths.
+
+```mermaid
+flowchart LR
+    dev(["Developer"]) -->|"pull request / merge"| ci["GitHub Actions CI<br/>tests, Helm, promtool, Trivy"]
+    ci -->|"push images sha-commit"| ghcr[("GHCR<br/>container images")]
+    ci -->|"commit new image tag"| repo[("Git repository<br/>deploy/")]
+
+    subgraph kind["kind cluster incidentlens - local, Docker Desktop"]
+        subgraph nsargo["namespace argocd"]
+            argo["Argo CD<br/>app of apps, 11 apps"]
+        end
+
+        subgraph nsapp["namespace incidentlens - NetworkPolicy: ingress default-deny"]
+            traffic["traffic-generator<br/>about 1 req/s"]
+            orders["orders :8001"]
+            payments["payments :8002"]
+            inventory["inventory :8003"]
+            im["incident-manager :8004<br/>incidents, dedup, severity,<br/>MTTD/MTTR, postmortems"]
+            pg[("PostgreSQL<br/>incidents + orders")]
+            inv["investigator :8005<br/>LangGraph RCA, read-only"]
+            rem["remediator :8006<br/>allowlist, human approval,<br/>dry-run"]
+        end
+
+        subgraph nsmon["namespace monitoring"]
+            prom["Prometheus<br/>SLOs + alert rules"]
+            am["Alertmanager"]
+            alloy["Alloy collector"]
+            loki["Loki - logs"]
+            tempo["Tempo - traces"]
+            graf["Grafana dashboards"]
+        end
+
+        k8s(["Kubernetes API"])
+    end
+
+    discord(["Discord channel"])
+    human(["On-call engineer"])
+
+    repo -->|"polls Git"| argo
+    argo -->|"syncs Helm charts"| nsapp
+    ghcr -.->|"images pulled"| nsapp
+
+    traffic --> orders & payments & inventory
+    orders --> pg
+    im --> pg
+
+    nsapp -.->|"/metrics scraped"| prom
+    nsapp -.->|"JSON logs + OTLP traces"| alloy
+    alloy --> loki & tempo
+    prom & loki & tempo --> graf
+
+    prom -->|"firing alerts"| am
+    am -->|"alert + runbook link"| discord
+    am -->|"webhook"| im
+
+    inv -->|"new incidents in,<br/>RCA report out"| im
+    inv -.->|"read evidence"| k8s & prom & loki & tempo
+    inv -->|"probable cause"| discord
+
+    rem -->|"propose fix,<br/>report result"| im
+    rem -->|"proposal + outcome"| discord
+    human -->|"approve / reject<br/>remediate.ps1"| im
+    rem -.->|"only after approval:<br/>restart or Argo CD sync"| k8s & argo
+    discord -.-> human
+```
+
+**One incident, end to end** (the [15-minute demo](docs/demo.md) shows this live):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant S as Service
+    participant P as Prometheus
+    participant A as Alertmanager
+    participant D as Discord
+    participant IM as incident-manager
+    participant I as investigator
+    participant R as remediator
+    actor H as On-call engineer
+
+    S-->>P: /metrics scraped every 30 s
+    P->>P: alert rule goes pending, then firing
+    P->>A: firing alert
+    A->>D: alert message with runbook link
+    A->>IM: POST /webhooks/alertmanager
+    IM->>IM: one incident per service, severity classified
+    I->>IM: every 30 s: new incident without an RCA?
+    I->>I: collect evidence (Kubernetes, metrics, logs, traces), test 10 known causes
+    I->>IM: store RCA report (cause, confidence, evidence)
+    I->>D: probable cause
+    R->>IM: every 15 s: RCA with an allowlisted fix? Propose it
+    R->>D: proposal
+    H->>IM: approve (remediate.ps1, approval token)
+    R->>IM: claim the approved action
+    R->>R: pre-checks, then dry run (real run: one restart or Argo CD sync)
+    R->>IM: result and audit entry
+    R->>D: outcome
+    P->>A: alert resolved
+    A->>IM: resolved, so the incident auto-resolves (MTTR recorded)
+    H->>IM: GET postmortem draft
+```
+
+Design rules behind the diagram:
+
+- **The core works without AI.** Detection, incidents and the rule-based RCA need no LLM. The AI is an optional, evidence-checked second opinion (an offline fake locally; the paid API is not enabled).
+- **The investigator is read-only.** It can read the cluster and write only its report.
+- **Remediation is separate.** It uses an allowlist of fixed actions, needs a human approval for each one, and is guarded by RBAC, an admission policy and an audit log. It runs in dry-run by default.
+- **Pull, not push.** incident-manager doesn't call the investigator or the remediator; they ask it for work. Recording incidents never depends on them.
+- **Git is the source of truth.** Argo CD deploys from Git and undoes manual changes (self-heal).
+
+Details for each part: [docs/architecture.md](docs/architecture.md).
+
 ## Services
 
 | Service | Port | What it does | Endpoints |
