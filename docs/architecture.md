@@ -251,6 +251,8 @@ it (ingress default-deny). The allowed connections, deployed by Argo CD from `de
 Health probes, the API server's service proxy and `kubectl port-forward` are not affected;
 outgoing traffic is not restricted. See [network.md](network.md).
 
+All security measures in one place, with the known gaps: [security.md](security.md).
+
 ## Data design notes
 
 - **IDs** for orders, payments and incidents are random UUIDs, created by the service.
