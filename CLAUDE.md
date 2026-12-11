@@ -525,19 +525,14 @@ Help me understand the engineering decisions instead of blindly copying code.
 
 ## 12. CURRENT DEVELOPMENT STATUS
 
-Project status:
+Project status: Release 1.0.0 (2026-12-11). Phases 1-6 complete; C1-C5 complete.
 
-- Project folder: Created
-- CLAUDE.md: Created
-- Git initialization: To be verified
-- Docker Desktop: Installed
-- GitHub repository: Not created yet
-- Phase 1: Not started
+- Repository: https://github.com/Siddhiayare03/IncidentLens (main, GitOps with Argo CD)
+- Local cluster: kind (context kind-incidentlens); rebuild guide docs/rebuild.md
+- Remediation: verified in two approved live tests (C4b-2), now REMEDIATION_MODE=dry-run;
+  executing again needs a new approval.
+- AI: LLM_PROVIDER=fake. Paid AI (Stage B) is not approved.
+- AWS: not built. No AWS resources, no terraform apply/destroy without explicit approval.
 
-Current milestone:
-
-PHASE 1 — LOCAL APPLICATION FOUNDATION
-
-Start by inspecting the project and proposing the initial folder structure.
-
-Do not create application files until I approve the implementation plan.
+Next: the deferred practice set (hands-on failure scenarios and interview questions).
+Any new milestone still follows the workflow in section 10.

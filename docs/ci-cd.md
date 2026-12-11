@@ -110,7 +110,7 @@ They are listed on the repository page under **Packages**, with all their tags.
 
 ### Release a version
 
-1. Make sure `service_version` in each `services/<service>/app/config.py` and `appVersion` in `deploy/helm/incidentlens-service/Chart.yaml` already say the new version, and that this is merged to `main`.
+1. Make sure `service_version` in each `services/<service>/app/config.py` and `appVersion` in `deploy/helm/incidentlens-service/Chart.yaml` already say the new version, and that this is merged to `main`. **All six services carry the release's version at a release** (lockstep): between releases each service's version moves on its own, and the release pull request lines them up again (as for 1.0.0). Add the release to [CHANGELOG.md](../CHANGELOG.md) in the same pull request.
 2. Tag the commit on `main` and push the tag:
 
 ```powershell
