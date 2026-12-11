@@ -13,7 +13,7 @@
 # Switching it on again needs a new approval.
 image:
   repository: ghcr.io/siddhiayare03/incidentlens-remediator
-  tag: "sha-5ad9f73"
+  tag: "sha-deb44c7"
 port: 8006
 
 env:
