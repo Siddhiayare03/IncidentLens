@@ -24,7 +24,7 @@ It watches a small set of sample microservices. This repository contains those s
 
 Every service also has `GET /health` (liveness: is it working?), `GET /ready` (readiness: can it take requests?), `GET /metrics` (numbers for Prometheus), plus interactive API docs at `http://localhost:<port>/docs`. There is no page at `/` itself, so `http://localhost:8001/` returns `{"detail":"Not Found"}`.
 
-See [docs/architecture.md](docs/architecture.md) for how the services are designed.
+See [docs/architecture.md](docs/architecture.md) for how the services are designed, and [docs/security.md](docs/security.md) for how they are protected (and what isn't yet).
 
 ## Project structure
 
@@ -32,6 +32,7 @@ See [docs/architecture.md](docs/architecture.md) for how the services are design
 IncidentLens/
 ├── README.md                 This file
 ├── CLAUDE.md                 Project instructions for Claude Code
+├── SECURITY.md               How to report a security problem (points to docs/security.md)
 ├── .github/workflows/
 │   ├── ci.yaml               CI: tests, Helm, alert-rule and Alertmanager checks, Docker builds, deploy
 │   └── image-tags.yaml       Checks that every image tag in deploy/helm/values/ exists in GHCR
@@ -56,6 +57,8 @@ IncidentLens/
 │   ├── investigator.md       Incident investigation (Phase 5): evidence, rules, RCA reports, security
 │   ├── evaluation.md         How often the investigator is right: labels, replay, AI guard, results
 │   ├── remediation.md        Controlled remediation (C4): allowlist, approval, pre-checks, audit, setup
+│   ├── network.md            NetworkPolicies: which pod may talk to which, how to test and change a rule
+│   ├── security.md           Security overview: the layers, secrets inventory, checks, known gaps
 │   └── demo.md               The 15-minute end-to-end demo: preflight, drill, RCA, recovery, postmortem
 ├── deploy/
 │   ├── kind/kind-config.yaml Local cluster definition
