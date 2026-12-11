@@ -251,6 +251,12 @@ jobs:
 
       - uses: docker/setup-buildx-action@v4
 
+      - name: Security-updates week
+        id: week
+        # The Dockerfiles' SECURITY_UPDATES argument: a new week rebuilds the layer that installs
+        # Debian's security updates (otherwise the build cache would keep it forever).
+        run: echo "value=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
       - name: Build image
         uses: docker/build-push-action@v7
         with:
@@ -258,21 +264,39 @@ jobs:
           load: true                   # keep the image in the runner's Docker for the scan
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            SECURITY_UPDATES=${{ steps.week.outputs.value }}
           # Reuse unchanged image layers from earlier runs (GitHub Actions cache).
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
-      - name: Vulnerability scan (Trivy, report only)
+      # The report lists every HIGH/CRITICAL finding (also those without a fix yet). The gate
+      # fails the build on any CRITICAL, and on HIGH findings that already have a fix (the
+      # Dockerfiles install Debian's security updates, so those should never remain).
+      # Accepted exceptions: .trivyignore, each with a reason and an expiry date.
+      - name: Vulnerability scan (Trivy report)
         run: |
           image="${{ fromJSON(steps.meta.outputs.json).tags[0] }}"
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy "$TRIVY_IMAGE" \
             image --scanners vuln --severity HIGH,CRITICAL --no-progress --exit-code 0 "$image" | tee trivy.txt
           {
-            echo "### Trivy: ${{ matrix.service }} (HIGH and CRITICAL)"
+            echo "### Trivy: ${{ matrix.service }} (HIGH and CRITICAL, with or without a fix)"
             echo '```'
             cat trivy.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Vulnerability gate (any CRITICAL, or a HIGH with a fix)
+        run: |
+          image="${{ fromJSON(steps.meta.outputs.json).tags[0] }}"
+          trivy() {
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy \
+              -v "$PWD/.trivyignore:/work/.trivyignore:ro" "$TRIVY_IMAGE" \
+              image --scanners vuln --ignorefile /work/.trivyignore --no-progress --exit-code 1 "$@" "$image"
+          }
+          failed=0
+          trivy --severity CRITICAL || { echo "::error::CRITICAL vulnerabilities in ${{ matrix.service }}"; failed=1; }
+          trivy --severity HIGH --ignore-unfixed || { echo "::error::HIGH vulnerabilities with an available fix in ${{ matrix.service }}: rebuild (the Dockerfile upgrades Debian packages), update the base image digest, or add a dated exception to .trivyignore (docs/ci-cd.md)"; failed=1; }
+          exit $failed
 
       - name: Log in to GHCR
         if: env.PUBLISH == 'true'
