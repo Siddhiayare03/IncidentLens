@@ -8,16 +8,18 @@ import json
 from uuid import UUID
 
 import httpx
+import httpx2
 import pytest
 
 from app import evaluate
 from app.eval_synthetic import cases
-from app.evaluate import (EVAL_DIR, Label, guard_outcome, load_labels, load_snapshots, render,
-                          replay_case, run_offline, run_stored, score, snapshot_from_report)
+from app.evaluate import (EVAL_DIR, Label, Snapshot, guard_outcome, load_labels, load_snapshots,
+                          render, replay_case, run_offline, run_stored, score, snapshot_from_report)
 from app.evidence import EvidenceBundle
 from app.graph import investigate, investigate_bundle
 from app.config import Settings
 from app.llm.guard import GuardResult
+from app.report import RcaReport
 from tests.conftest import run
 from tests.fakes import INCIDENT_ID, NOW, FakeWorld
 
@@ -97,6 +99,35 @@ def test_a_stored_report_becomes_a_snapshot():
     assert snapshot.bundle.evidence == live.evidence
     replayed, _ = run(investigate_bundle(snapshot.bundle))
     assert replayed.root_cause.cause == "oom"
+
+
+def test_rescoring_a_stored_incident_needs_no_cluster_and_leaves_its_evidence_untouched(monkeypatch):
+    """A real stored incident, re-scored from its frozen bundle with every outgoing request refused."""
+    path = EVAL_DIR / "snapshots" / "239878a2.json"            # the OOM drill of 2026-12-09
+    file_before = path.read_bytes()
+    snapshot = Snapshot.model_validate_json(file_before)
+    bundle_before = snapshot.bundle.model_dump(mode="json")    # a separate copy, to compare after
+
+    # Every collector (Kubernetes API, Prometheus, Loki, Tempo, incident-manager) goes through httpx2.
+    def no_network(*args, **kwargs):
+        raise AssertionError("re-scoring tried to reach a live data source")
+    monkeypatch.setattr(httpx2.AsyncClient, "send", no_network)
+    monkeypatch.setattr(httpx2.Client, "send", no_network)
+
+    rca, steps = run(investigate_bundle(snapshot.bundle))
+
+    # 1. Re-scored from the stored evidence alone: same answer as the report stored at the time.
+    assert "triage" not in steps and "collect" not in steps
+    assert (rca.conclusion, rca.root_cause.cause) == (snapshot.stored["conclusion"], snapshot.stored["root_cause"])
+    # 2. The stored evidence is unchanged, in memory and on disk.
+    assert snapshot.bundle.model_dump(mode="json") == bundle_before
+    assert path.read_bytes() == file_before
+    assert rca.model_dump(mode="json")["evidence"] == bundle_before["evidence"]
+    # 3. The result is a valid RcaReport as stored (JSON round trip), citing only evidence that exists.
+    assert RcaReport.model_validate(rca.model_dump(mode="json")) == rca
+    known = {e.id for e in snapshot.bundle.evidence}
+    cited = set(rca.root_cause.triggered_by + rca.root_cause.supporting + rca.root_cause.contradicting)
+    assert cited and cited <= known
 
 
 # ------------------------------------------------------------------ the regression check (CI)
